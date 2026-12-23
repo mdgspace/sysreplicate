@@ -292,6 +292,8 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #33 | `AGENTS.md`, the long-term vision doc and the feature context template |
+| PR #32 | Dependency updates (Bubble Tea, Lip Gloss, `golang.org/x/crypto`); Go 1.26 minimum |
 | PR #31 | CI: build, vet, tests, lint on changed code, govulncheck; Dependabot |
 | PR #30 | More distros; immutable-OS warning |
 | PR #29 | Passphrase lock; `integrity.hash` |
