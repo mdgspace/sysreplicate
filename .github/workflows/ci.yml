@@ -58,8 +58,13 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test
-        run: go test -race ./...
+      # Integration tests are named TestIntegration* and skip themselves under -short.
+      # -shuffle=on runs tests in random order, so hidden dependencies between them fail.
+      - name: Unit tests
+        run: go test -race -shuffle=on -cover -short ./...
+
+      - name: Integration tests
+        run: go test -race -shuffle=on -run Integration ./...
 
   lint:
     name: Lint
