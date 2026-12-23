@@ -45,7 +45,7 @@ func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase strin
 	if err != nil {
 		fmt.Printf("Warning: Key restoration failed: %v\n", err)
 	}
-	fmt.Println() 
+	fmt.Println()
 
 	// 2. Restore dotfiles
 	fmt.Println("Restoring dotfiles...")
@@ -53,7 +53,7 @@ func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase strin
 	if err != nil {
 		fmt.Printf("Warning: Dotfile restoration failed: %v\n", err)
 	}
-	fmt.Println() 
+	fmt.Println()
 
 	// 3. Generate package installation script
 	fmt.Println("Generating package installation script...")
@@ -69,9 +69,9 @@ func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase strin
 	fmt.Printf("  Keys restored: %d\n", len(rm.backupData.EncryptedKeys))
 	fmt.Printf("  Dotfiles restored: %d\n", len(rm.backupData.Dotfiles))
 	fmt.Printf("  Package categories: %d\n", len(rm.backupData.Packages))
-	
+
 	if rm.backupData.Automation != nil {
-		automationCount := len(rm.backupData.Automation.SystemDServices) + len(rm.backupData.Automation.SystemDTimers) + 
+		automationCount := len(rm.backupData.Automation.SystemDServices) + len(rm.backupData.Automation.SystemDTimers) +
 			len(rm.backupData.Automation.UserCronjobs) + len(rm.backupData.Automation.SystemCronjobs)
 		if automationCount > 0 {
 			fmt.Printf("  Automation files: %d (%d services, %d timers, %d user cronjobs, %d system cronjobs)\n",
@@ -79,12 +79,12 @@ func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase strin
 				len(rm.backupData.Automation.UserCronjobs), len(rm.backupData.Automation.SystemCronjobs))
 		}
 	}
-	
+
 	fmt.Println()
 	fmt.Println("Note: Run the generated install script to restore packages and automation:")
 	fmt.Println("  chmod +x dist/restored_packages_install.sh")
 	fmt.Println("  ./dist/restored_packages_install.sh")
-	
+
 	return nil
 }
 
@@ -211,7 +211,7 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) error {
 	defer gzipReader.Close()
 
 	tarReader := tar.NewReader(gzipReader)
-	
+
 	homeDir, _ := os.UserHomeDir()
 	restoredCount := 0
 
@@ -246,7 +246,7 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) error {
 			}
 			_, err = io.Copy(targetFile, tarReader)
 			targetFile.Close()
-			
+
 			if err != nil {
 				fmt.Printf("Warning: Failed to copy dotfile content: %v\n", err)
 				continue
@@ -273,7 +273,7 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) error {
 // generateInstallScript creates a script to reinstall packages
 func (rm *RestoreManager) generateInstallScript() error {
 	scriptPath := domain.RestoreScriptPath
-	
+
 	// dir check
 	if err := os.MkdirAll(filepath.Dir(scriptPath), 0755); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)

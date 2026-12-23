@@ -9,19 +9,19 @@ const (
 	OsReleasePath            = "/etc/os-release"
 	RestoreScriptPath        = "dist/restored_packages_install.sh"
 	SystemdDirPath           = "/etc/systemd/system"
-	UserCronTemplatePath = "/var/spool/cron/crontabs/%s"
+	UserCronTemplatePath     = "/var/spool/cron/crontabs/%s"
 	SystemCrontabDefaultPath = "/etc/crontab"
 	CronDDirPath             = "/etc/cron.d"
 	UnifiedTarballBasePath   = "dist/unified-backup-%s.tar.gz"
 
-	DebianInstallCmd     = "sudo apt-get install -y"
-	ArchInstallCmd       = "sudo pacman -S --noconfirm"
-	RhelInstallCmd       = "sudo dnf install -y"
-	VoidInstallCmd       = "sudo xbps-install -y"
-	OpenSUSEInstallCmd   = "sudo zypper install -y"
-	AlpineInstallCmd     = "sudo apk add"
-	NixOSInstallCmd      = "nix-env -iA"
-	GentooInstallCmd     = "sudo emerge -q"
+	DebianInstallCmd   = "sudo apt-get install -y"
+	ArchInstallCmd     = "sudo pacman -S --noconfirm"
+	RhelInstallCmd     = "sudo dnf install -y"
+	VoidInstallCmd     = "sudo xbps-install -y"
+	OpenSUSEInstallCmd = "sudo zypper install -y"
+	AlpineInstallCmd   = "sudo apk add"
+	NixOSInstallCmd    = "nix-env -iA"
+	GentooInstallCmd   = "sudo emerge -q"
 
 	DebianFetchCmd = `dpkg-query -W -f='${Package}\n' | sort > /tmp/all.txt
 apt-mark showmanual | sort > /tmp/manual.txt
@@ -72,4 +72,3 @@ var PackageManagedDirs = []string{
 	"/lib/systemd/system/",
 	"/usr/share/systemd/",
 }
-

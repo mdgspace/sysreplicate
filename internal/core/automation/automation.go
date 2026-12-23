@@ -13,12 +13,13 @@ var Log = util.NewLogger(util.InfoLevel)
 type AutomationManager struct {
 	username string
 }
+
 func NewAutomationManager() *AutomationManager {
 	username := os.Getenv("USER")
 	if username == "" {
 		username = os.Getenv("USERNAME")
 	}
-	
+
 	return &AutomationManager{
 		username: username,
 	}
@@ -82,31 +83,33 @@ func (am *AutomationManager) DetectAutomation() (*domain.AutomationData, error) 
 
 	return data, nil
 }
-/////symlink logicc
+
+// isCustomSystemDUnit reports whether a unit file is custom: a regular file, or a
+// symlink that doesn't point into a package-managed directory.
 func (am *AutomationManager) isCustomSystemDUnit(filePath string) bool {
 	// Check if it's a symlink
 	linkInfo, err := os.Lstat(filePath)
 	if err != nil {
 		return false
 	}
-	
+
 	// If it's not a symlink, it's custom
 	if linkInfo.Mode()&os.ModeSymlink == 0 {
 		return true
 	}
-	
+
 	// If it's a symlink, check if it points to package-managed directory
 	target, err := os.Readlink(filePath)
 	if err != nil {
 		return false
 	}
-	
+
 	for _, dir := range domain.PackageManagedDirs {
 		if strings.HasPrefix(target, dir) {
 			return false
 		}
 	}
-	
+
 	return true
 }
 

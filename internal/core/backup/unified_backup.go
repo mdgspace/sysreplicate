@@ -11,22 +11,22 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mdgspace/sysreplicate/internal/domain"
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
+	"github.com/mdgspace/sysreplicate/internal/domain"
 	"github.com/mdgspace/sysreplicate/internal/platform"
 )
 
 // all backup information in one structure
 type UnifiedBackupData struct {
-	Timestamp           time.Time                    `json:"timestamp"`
-	SystemInfo          domain.SystemInfo            `json:"system_info"`
+	Timestamp           time.Time                      `json:"timestamp"`
+	SystemInfo          domain.SystemInfo              `json:"system_info"`
 	EncryptedKeys       map[string]domain.EncryptedKey `json:"encrypted_keys"`
-	Dotfiles            []domain.Dotfile             `json:"dotfiles"`
-	Packages            map[string][]string          `json:"packages"`
-	Automation          *domain.AutomationData       `json:"automation"`
-	Distro              string                       `json:"distro"`
-	BaseDistro          string                       `json:"base_distro"`
-	KeyDerivationParams *domain.KeyDerivationParams  `json:"key_derivation_params,omitempty"`
+	Dotfiles            []domain.Dotfile               `json:"dotfiles"`
+	Packages            map[string][]string            `json:"packages"`
+	Automation          *domain.AutomationData         `json:"automation"`
+	Distro              string                         `json:"distro"`
+	BaseDistro          string                         `json:"base_distro"`
+	KeyDerivationParams *domain.KeyDerivationParams    `json:"key_derivation_params,omitempty"`
 }
 
 // complete system backup
@@ -73,7 +73,7 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 	fmt.Println()
 
 	backupData := &UnifiedBackupData{
-		Timestamp:          time.Now(),
+		Timestamp: time.Now(),
 		SystemInfo: domain.SystemInfo{
 			Hostname: hostname,
 			Username: username,
@@ -92,7 +92,7 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 	if err != nil {
 		fmt.Printf("Warning: Key backup failed: %v\n", err)
 	}
-	fmt.Println() 
+	fmt.Println()
 
 	// 2. Backup dotfiles
 	fmt.Println("Backing up dotfiles...")
@@ -100,7 +100,7 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 	if err != nil {
 		fmt.Printf("Warning: Dotfile backup failed: %v\n", err)
 	}
-	fmt.Println() 
+	fmt.Println()
 
 	// 3. Backup automation files
 	fmt.Println("Backing up automation files...")
@@ -108,14 +108,14 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 	if err != nil {
 		fmt.Printf("Warning: Automation backup failed: %v\n", err)
 	}
-	fmt.Println() 
+	fmt.Println()
 
 	// 4. Create unified tarball
 	fmt.Println("Creating unified backup tarball...")
 
 	var tarballPath = fmt.Sprintf(domain.UnifiedTarballBasePath,
-	time.Now().Format("2006-01-02-15-04-05"))
-	
+		time.Now().Format("2006-01-02-15-04-05"))
+
 	err = ubm.createUnifiedTarball(backupData, tarballPath)
 	if err != nil {
 		return fmt.Errorf("failed to create unified tarball: %w", err)
@@ -127,15 +127,15 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 	fmt.Printf("  Keys: %d files\n", len(backupData.EncryptedKeys))
 	fmt.Printf("  Dotfiles: %d files\n", len(backupData.Dotfiles))
 	fmt.Printf("  Packages: %d categories\n", len(backupData.Packages))
-	
+
 	if backupData.Automation != nil {
-		automationCount := len(backupData.Automation.SystemDServices) + len(backupData.Automation.SystemDTimers) + 
+		automationCount := len(backupData.Automation.SystemDServices) + len(backupData.Automation.SystemDTimers) +
 			len(backupData.Automation.UserCronjobs) + len(backupData.Automation.SystemCronjobs)
 		fmt.Printf("  Automation: %d files (%d services, %d timers, %d user cronjobs, %d system cronjobs)\n",
 			automationCount, len(backupData.Automation.SystemDServices), len(backupData.Automation.SystemDTimers),
 			len(backupData.Automation.UserCronjobs), len(backupData.Automation.SystemCronjobs))
 	}
-	
+
 	return nil
 }
 
@@ -153,7 +153,7 @@ func (ubm *UnifiedBackupManager) backupKeys(customPaths []string, backupData *Un
 
 	// Combine all locations
 	allLocations := append(standardLocations, customLocations...)
-	
+
 	// encrypt and store keys
 	keyCount := 0
 	for _, location := range allLocations {
@@ -183,13 +183,13 @@ func (ubm *UnifiedBackupManager) backupKeys(customPaths []string, backupData *Un
 			}
 		}
 	}
-	
+
 	if keyCount == 0 {
 		fmt.Println("  No SSH/GPG keys found")
 	} else {
 		fmt.Printf("  Total keys backed up: %d\n", keyCount)
 	}
-	
+
 	return nil
 }
 
@@ -220,16 +220,16 @@ func (ubm *UnifiedBackupManager) backupDotfiles(backupData *UnifiedBackupData) e
 
 func (ubm *UnifiedBackupManager) backupAutomation(backupData *UnifiedBackupData) error {
 	am := automation.NewAutomationManager()
-	
+
 	data, err := am.DetectAutomation()
 	if err != nil {
 		return fmt.Errorf("failed to detect automation: %w", err)
 	}
-	
+
 	if err := am.ValidateAutomationData(data); err != nil {
 		return fmt.Errorf("invalid automation data: %w", err)
 	}
-	
+
 	backupData.Automation = data
 	return nil
 }
@@ -311,7 +311,7 @@ func (ubm *UnifiedBackupManager) createUnifiedTarball(backupData *UnifiedBackupD
 		}
 
 		hdr.Name = "dotfiles/" + dotfile.RealPath
-		
+
 		if err := tarWriter.WriteHeader(hdr); err != nil {
 			file.Close()
 			continue
@@ -319,7 +319,7 @@ func (ubm *UnifiedBackupManager) createUnifiedTarball(backupData *UnifiedBackupD
 
 		_, err = io.Copy(tarWriter, file)
 		file.Close()
-		
+
 		if err != nil {
 			fmt.Printf("Warning: Failed to add dotfile %s to tarball: %v\n", dotfile.Path, err)
 		}
