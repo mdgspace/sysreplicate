@@ -473,7 +473,7 @@ Each run writes a structured log to `~/.local/state/sysreplicate/`. Every failur
 - SSH and GPG keys encrypted with an Argon2id-derived key and AES-GCM.
 - Detection of 9 distro families from os-release.
 - Arch package capture works. The other package commands, restore targeting the source distro, automation backup, `~/.config`, the GPG public keyring and plain-text secrets are known problems, listed in Phase 0.
-- No tests or CI.
+- No tests yet. CI (build, vet, lint on changed code, govulncheck) was added in December 2026.
 
 ### 10.2 Other tools
 

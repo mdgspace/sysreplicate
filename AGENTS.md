@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-23, commit `cda7135` on `main`.
+> **Last verified against the code:** 2026-12-23, commit `f2a6a15` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -40,14 +40,35 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 | Run | `go run ./cmd/sysreplicate` (Linux only; opens a terminal menu) |
 | Vet | `go vet ./...` |
 | Format changed files | `gofmt -w <files you changed>` |
-| Tests | `go test ./...` (there are no tests yet; add them with new code) |
+| Tests | `go test -race ./...` (there are no tests yet; add them with new code) |
+| Lint, as CI does | `golangci-lint run --new-from-merge-base=origin/main` (golangci-lint v2.16.0, config in `.golangci.yml`) |
+| Vulnerability scan | `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...` |
 
-- Go version: 1.25 (see `go.mod`).
+- Go version: `go.mod` declares `go 1.25.0` as the minimum. Go 1.25 no longer gets upstream fixes (only 1.26 and 1.27 do), so build releases with a current Go.
 - Generated files (tarballs, scripts, package JSON) go to `dist/` relative to the current directory. `dist/` is gitignored; never commit it. Build the binary into `dist/` too: a binary at the repo root is not ignored and can be committed by accident.
 - Restore writes outside `dist/`: dotfiles go into `$HOME`, and keys go to the absolute paths recorded at backup time.
 - Running a backup reads your real `~/.ssh` and `~/.gnupg`, and running a restore overwrites files in your home folder. Test risky changes in a VM or container, not on your own system.
-- The tree is not fully gofmt-clean today. Format only the files you change, so diffs stay reviewable.
-- `go.mod` marks the direct dependencies (bubbletea, lipgloss, golang.org/x/crypto) as `// indirect`, so `go mod tidy` rewrites it. If you run it, put that change in its own commit.
+- The tree is not fully gofmt-clean today. Run `gofmt -w` on each Go file you change, and leave other files alone so diffs stay reviewable. CI checks exactly that.
+- CI fails if `go.mod` or `go.sum` is not tidy. Run `go mod tidy` after adding or removing imports.
+
+**CI** (`.github/`)
+
+| Workflow and job | Runs on | Checks |
+|---|---|---|
+| `workflows/ci.yml`, Test | Pull requests, pushes to `main` | `go mod tidy -diff`, `go mod verify`, build (amd64 and arm64), vet, `go test -race`. Runs twice: on the exact `go.mod` version and on the latest stable Go |
+| `workflows/ci.yml`, Lint | Pull requests, pushes to `main` | gofmt on the whole of each Go file a pull request changes; golangci-lint v2.16.0 (on Go 1.27.x) on changed lines only |
+| `workflows/govulncheck.yml` | Pull requests, pushes to `main`, weekly, manual | govulncheck v1.11.0 with the latest stable Go |
+| `dependabot.yml` | Monthly, 7-day cooldown | One grouped PR for GitHub Actions, one for Go modules |
+
+Decisions in the CI setup that are deliberate, not gaps:
+- Lint and gofmt look only at what a change touches, because the existing code has about 20 errcheck, 9 gosec and 15 gofmt findings. Widen them to the whole tree only after a dedicated cleanup commit makes it pass.
+- gofmt is a separate step, not a golangci-lint formatter. In new-issues mode golangci-lint checks formatting only on changed lines, and in testing it missed some of those. The step checks whole files, so renaming an unformatted file also asks for it to be formatted.
+- The lint job pins Go to 1.27.x instead of `stable`, because golangci-lint can't load packages built by a newer Go than the one it was compiled with. Bump that Go version and the golangci-lint `version` together, by hand. Dependabot updates neither, nor the govulncheck version.
+- `ci.yml` can't be started by hand. A manual run has no diff, so lint would check the whole tree and fail on old problems. Use "Re-run jobs" instead.
+- govulncheck uses the latest Go instead of the `go.mod` minimum, which would report standard library advisories already fixed in newer releases. Advisories it lists as "not called" don't fail the job.
+- Actions are pinned to full commit SHAs with a version comment. Keep that form when editing; Dependabot updates them after a 7-day cooldown.
+- A new push to a pull request cancels that PR's previous run. Every push to `main` gets its own run.
+- golangci-lint judges only changed lines, so a problem a change causes on an untouched line isn't reported. For example, deleting a function's last caller leaves the function `unused` at a line the change didn't touch. Reviewers should watch for this.
 
 ## 4. Architecture
 
@@ -247,7 +268,7 @@ Update it when you:
 - change an import rule or a layer's job
 - change a flow in [§4.3](#43-flows), a data format in [§4.4](#44-data-formats) or the encryption in [§4.5](#45-encryption)
 - change how distros or package managers are added
-- add or change a command, tool, dependency or convention
+- add or change a command, tool, dependency, CI workflow or convention
 - fix a known bug or create a new intentional limitation ([§5](#5-intentional-behaviour-vs-known-bugs))
 
 Then change the "Last verified" line at the top to today's date and the commit your PR is based on.
@@ -286,6 +307,8 @@ When you implement or change a feature that has an ID in `docs/vision/VISION.md`
 - Never pass data from the system or an archive through `sh -c`. Run host commands with `exec.Command(name, args...)` and separate arguments.
 - When writing text into the generated install script, shell-quote every value that came from the system or an archive (single quotes, with embedded quotes escaped). Never interpolate it raw.
 - Keep `internal/domain` free of I/O.
+- Check the error from `Close()` on anything you write (files, gzip and tar writers); errcheck enforces this. For a file opened read-only, `defer func() { _ = f.Close() }()` is fine.
+- gosec flags directory modes above 0750 and file modes above 0600. Use the tight mode where you can (always for keys and `~/.ssh`). Where a wider mode is right, such as the install script's 0755, add `//nolint:gosec // <reason>`. Every `//nolint` must name the linter and give a reason (nolintlint).
 - New code comes with `_test.go` table tests. Test parsers against recorded command output in a `testdata/` folder next to the package. Sort map keys before comparing generated output.
 - Comment only where the intent isn't obvious from the code.
 
@@ -302,8 +325,7 @@ When you implement or change a feature that has an ID in `docs/vision/VISION.md`
 Copy this into the PR description and tick each item:
 
 ```markdown
-- [ ] `go build ./...` and `go vet ./...` pass
-- [ ] Changed Go files are gofmt-formatted
+- [ ] CI is green: tidy check, build, vet, tests, gofmt on changed files, golangci-lint, govulncheck
 - [ ] Tests added or updated for the changed code
 - [ ] AGENTS.md updated, or still accurate (§6.1)
 - [ ] `docs/context/<feature>.md` added or updated from TEMPLATE.md, or the PR says why not (§6.2)

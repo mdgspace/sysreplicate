@@ -15,7 +15,7 @@ Runtime: Go 1.25.0, Linux only. macOS and Windows print an error and stop.
 - Restore puts keys and config files back, then **writes a shell script** for packages. It does not install packages for you.
 - Linux flavours are grouped into **9 families** (Debian-like, Arch-like, and so on) so Ubuntu and Mint both use `apt`.
 - Output goes to `dist/` (gitignored). Overwriting files needs a `y`.
-- **27** Go files. No tests or CI in this repo today.
+- **27** Go files. No tests yet. CI builds, vets and lints every pull request.
 
 ## Table of contents
 
@@ -199,7 +199,7 @@ internal/
   util/logging.go
 ```
 
-27 Go files. No tests, CI, Docker, or LICENSE on `main`.
+27 Go files. No tests, Docker, or LICENSE on `main`.
 
 ## 7. Interfaces
 
@@ -244,7 +244,7 @@ Flatpak/Snap lists are added when those programs exist.
 
 ## 9. Testing
 
-There are no `*_test.go` files and no CI.
+There are no `*_test.go` files yet. CI (`.github/workflows/`) builds, vets and runs `go test -race ./...` on every pull request, so new tests run automatically.
 
 ```bash
 go build -o sysreplicate ./cmd/sysreplicate
@@ -307,7 +307,7 @@ What can still be built **in this repository**.
 
 **Why now.** Zero tests. Easy to break “wrong passphrase decrypts” or “Mint is Debian-like” (`encrypt.go`, `distro.go`).
 
-**What would land.** `go test ./...` plus, ideally, CI.
+**What would land.** Table tests for `encrypt.go` and `distro.go`. CI already runs `go test` on every pull request.
 
 **Done when.** A bad fingerprint is rejected in a test, and a small table of distro IDs is checked on every PR.
 
