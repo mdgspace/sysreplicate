@@ -1,0 +1,7 @@
+NAME="Fedora Linux"
+VERSION="40.20240416.0 (Kinoite)"
+ID=fedora
+VERSION_ID=40
+PRETTY_NAME="Fedora Linux 40.20240416.0 (Kinoite)"
+VARIANT="Kinoite"
+VARIANT_ID="kinoite"

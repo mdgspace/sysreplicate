@@ -1,0 +1,204 @@
+package generator
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mdgspace/sysreplicate/internal/core/automation"
+	"github.com/mdgspace/sysreplicate/internal/domain"
+	"github.com/mdgspace/sysreplicate/internal/testutil"
+)
+
+const scriptHeader = "#!/bin/bash\nset -e\necho 'Starting package installation...'\n"
+
+// generate writes an install script into a temporary folder and returns its lines.
+func generate(t *testing.T, base string, packages map[string][]string, data *domain.AutomationData) []string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "install.sh")
+	if err := GenerateInstallScript(base, packages, data, path); err != nil {
+		t.Fatalf("GenerateInstallScript(%s): %v", base, err)
+	}
+	script := testutil.ReadFile(t, path)
+	if !strings.HasPrefix(script, scriptHeader) {
+		t.Fatalf("script doesn't start with the bash header:\n%s", script)
+	}
+	return strings.Split(strings.TrimSuffix(script, "\n"), "\n")
+}
+
+// assertBlock checks that header appears once and is followed directly by body.
+// Sections come from a map, so only their contents are fixed, not their order.
+func assertBlock(t *testing.T, lines []string, header string, body []string) {
+	t.Helper()
+	i := slices.Index(lines, header)
+	if i < 0 {
+		t.Errorf("no %q line in script:\n%s", header, strings.Join(lines, "\n"))
+		return
+	}
+	if slices.Index(lines[i+1:], header) >= 0 {
+		t.Errorf("%q appears twice in script", header)
+	}
+	end := min(i+1+len(body), len(lines))
+	if got := lines[i+1 : end]; !slices.Equal(got, body) {
+		t.Errorf("after %q got\n%q\nwant\n%q", header, got, body)
+	}
+}
+
+func TestGenerateInstallScriptFamilies(t *testing.T) {
+	tests := []struct {
+		base       string
+		installCmd string
+		pkgPrefix  string
+	}{
+		{"debian", "sudo apt-get install -y", ""},
+		{"arch", "sudo pacman -S --noconfirm", ""},
+		{"rhel", "sudo dnf install -y", ""},
+		{"fedora", "sudo dnf install -y", ""},
+		{"void", "sudo xbps-install -y", ""},
+		{"opensuse", "sudo zypper install -y", ""},
+		{"alpine", "sudo apk add", ""},
+		{"nixos", "nix-env -iA", "nixpkgs."},
+		{"gentoo", "sudo emerge -q", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.base, func(t *testing.T) {
+			lines := generate(t, tt.base, map[string][]string{
+				"official_packages": {"curl", "", "git"},
+			}, nil)
+			assertBlock(t, lines, "echo 'Installing packages with "+tt.installCmd+"...'", []string{
+				tt.installCmd + " " + tt.pkgPrefix + "curl || true",
+				tt.installCmd + " " + tt.pkgPrefix + "git || true",
+			})
+			if len(lines) != 6 {
+				t.Errorf("script has %d lines, want 6 (header, banner, 2 packages):\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+		})
+	}
+}
+
+func TestGenerateInstallScriptUnknownFamily(t *testing.T) {
+	lines := generate(t, "unknown", map[string][]string{
+		"official_packages": {"curl"},
+		"flatpak_packages":  {"flathub\torg.mozilla.firefox"},
+	}, nil)
+	want := []string{
+		"#!/bin/bash",
+		"set -e",
+		"echo 'Starting package installation...'",
+		"echo 'Unsupported distro for script generation.'",
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("script = %q, want %q", lines, want)
+	}
+}
+
+func TestGenerateInstallScriptAllSources(t *testing.T) {
+	lines := generate(t, "arch", map[string][]string{
+		"official_packages": {"base", "vim"},
+		"yay_packages":      {"visual-studio-code-bin"},
+		"flatpak_packages":  {"flathub\torg.mozilla.firefox"},
+		"snap_packages":     {"core22", "spotify"},
+		"unknown_source":    {"ignored"},
+	}, nil)
+
+	assertBlock(t, lines, "echo 'Installing packages with sudo pacman -S --noconfirm...'", []string{
+		"sudo pacman -S --noconfirm base || true",
+		"sudo pacman -S --noconfirm vim || true",
+	})
+	assertBlock(t, lines, "echo 'Installing AUR packages with yay...'", []string{
+		"yay -S --noconfirm visual-studio-code-bin || true",
+	})
+	assertBlock(t, lines, "if ! command -v flatpak >/dev/null; then", []string{
+		"  echo 'flatpak not found, installing flatpak...'",
+		"  sudo pacman -S --noconfirm flatpak",
+		"fi",
+		"echo 'Installing Flatpak packages...'",
+		"sudo flatpak install --noninteractive flathub\torg.mozilla.firefox || true",
+	})
+	assertBlock(t, lines, "if ! command -v snap >/dev/null; then", []string{
+		"  echo 'snap not found, installing snapd...'",
+		"  sudo pacman -S --noconfirm snapd",
+		"sudo systemctl enable --now snapd.socket",
+		"fi",
+		"echo 'Installing Snap packages...'",
+		"sudo snap install core22 || true",
+		"sudo snap install spotify || true",
+	})
+	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "ignored") }) {
+		t.Error("packages from an unknown source were written to the script")
+	}
+}
+
+func TestGenerateInstallScriptOptionalManagersUseFamilyCommand(t *testing.T) {
+	lines := generate(t, "debian", map[string][]string{
+		"flatpak_packages": {"flathub\torg.gimp.GIMP"},
+		"snap_packages":    {"spotify"},
+	}, nil)
+	for _, want := range []string{"  sudo apt-get install -y flatpak", "  sudo apt-get install -y snapd"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("no %q line in script:\n%s", want, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+func TestGenerateInstallScriptAutomation(t *testing.T) {
+	data := &domain.AutomationData{
+		SystemDServices: []domain.SystemDUnit{
+			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", UnitType: "service"},
+		},
+		UserCronjobs: []domain.Cronjob{
+			{Path: "/var/spool/cron/crontabs/alice", Type: "user"},
+		},
+	}
+	lines := generate(t, "arch", map[string][]string{"official_packages": {"vim"}}, data)
+
+	// The automation commands come last, after a blank line and a banner.
+	want := append([]string{"", "echo 'Restoring automation files...'"}, automation.GenerateRestorationCommands(data)...)
+	if len(lines) < len(want) {
+		t.Fatalf("script too short:\n%s", strings.Join(lines, "\n"))
+	}
+	if got := lines[len(lines)-len(want):]; !slices.Equal(got, want) {
+		t.Errorf("script ends with\n%q\nwant\n%q", got, want)
+	}
+
+	for name, noAutomation := range map[string]*domain.AutomationData{"nil": nil, "empty": {}} {
+		t.Run(name+" automation", func(t *testing.T) {
+			lines := generate(t, "arch", map[string][]string{"official_packages": {"vim"}}, noAutomation)
+			if slices.Contains(lines, "echo 'Restoring automation files...'") {
+				t.Errorf("automation section written for %s data", name)
+			}
+		})
+	}
+}
+
+func TestGenerateInstallScriptCreateError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing-dir", "install.sh")
+	if err := GenerateInstallScript("arch", nil, nil, path); err == nil {
+		t.Error("GenerateInstallScript into a missing folder returned no error")
+	}
+}
+
+func TestGenerateInstallScriptSkipsEmptyOptionalLists(t *testing.T) {
+	t.Skip(`known bug (AGENTS.md §5): The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are [""] rather than absent; remove this skip in the PR that fixes it`)
+
+	lines := generate(t, "arch", map[string][]string{
+		"official_packages": {"vim"},
+		"flatpak_packages":  {""},
+		"snap_packages":     {""},
+	}, nil)
+	for _, line := range lines {
+		if strings.Contains(line, "flatpak") || strings.Contains(line, "snap") {
+			t.Errorf("script mentions Flatpak or Snap without any of their packages: %q", line)
+		}
+	}
+}
+
+func TestGenerateInstallScriptYayBootstrap(t *testing.T) {
+	t.Skip("known bug (AGENTS.md §5): The yay bootstrap runs pacman -S yay, but yay is only in the AUR, so it fails on plain Arch; remove this skip in the PR that fixes it")
+
+	lines := generate(t, "arch", map[string][]string{"yay_packages": {"visual-studio-code-bin"}}, nil)
+	if slices.Contains(lines, "  sudo pacman -S --noconfirm yay") {
+		t.Error("script bootstraps yay from the official repos, where it doesn't exist")
+	}
+}

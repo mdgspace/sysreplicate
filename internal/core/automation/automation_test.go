@@ -1,0 +1,466 @@
+package automation
+
+import (
+	"archive/tar"
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mdgspace/sysreplicate/internal/domain"
+	"github.com/mdgspace/sysreplicate/internal/testutil"
+)
+
+// fakeTree points the scanners at an empty temporary root for one test and
+// returns the root. Unit files go under root/etc/systemd/system, cron files
+// under root/etc and root/var/spool/cron/crontabs.
+func fakeTree(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	saved := []string{systemdDir, userCronTemplate, systemCrontab, cronDDir}
+	systemdDir = filepath.Join(root, "etc", "systemd", "system")
+	userCronTemplate = filepath.Join(root, "var", "spool", "cron", "crontabs") + "/%s"
+	systemCrontab = filepath.Join(root, "etc", "crontab")
+	cronDDir = filepath.Join(root, "etc", "cron.d")
+	t.Cleanup(func() {
+		systemdDir, userCronTemplate, systemCrontab, cronDDir = saved[0], saved[1], saved[2], saved[3]
+	})
+	return root
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func unitNames(units []domain.SystemDUnit) []string {
+	var names []string
+	for _, unit := range units {
+		names = append(names, unit.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+const (
+	serviceUnit = "[Unit]\nDescription=Nightly backup\n\n[Service]\nExecStart=/usr/local/bin/backup\n"
+	timerUnit   = "[Timer]\nOnCalendar=daily\n\n[Install]\nWantedBy=timers.target\n"
+	targetUnit  = "[Unit]\nDescription=Custom target\n"
+)
+
+func TestIsCustomSystemDUnit(t *testing.T) {
+	dir := t.TempDir()
+	regular := filepath.Join(dir, "backup.service")
+	testutil.WriteFile(t, regular, serviceUnit, 0o644)
+
+	tests := []struct {
+		name   string
+		link   string // name of a symlink to create; empty means test the regular file
+		target string
+		want   bool
+	}{
+		{"regular file", "", "", true},
+		{"link into /usr/lib/systemd/system", "sshd.service", "/usr/lib/systemd/system/sshd.service", false},
+		{"link into /lib/systemd/system", "cron.service", "/lib/systemd/system/cron.service", false},
+		{"link into /usr/share/systemd", "tmp.mount", "/usr/share/systemd/tmp.mount", false},
+		{"link to a custom unit", "alias.service", regular, true},
+		{"dangling link outside package dirs", "gone.service", "/opt/units/gone.service", true},
+	}
+	am := &AutomationManager{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := regular
+			if tt.link != "" {
+				path = filepath.Join(dir, tt.link)
+				symlink(t, tt.target, path)
+			}
+			if got := am.isCustomSystemDUnit(path); got != tt.want {
+				t.Errorf("isCustomSystemDUnit(%s) = %v, want %v", path, got, tt.want)
+			}
+		})
+	}
+
+	t.Run("missing file", func(t *testing.T) {
+		if am.isCustomSystemDUnit(filepath.Join(dir, "missing.service")) {
+			t.Error("isCustomSystemDUnit(missing) = true, want false")
+		}
+	})
+}
+
+func TestValidateAutomationData(t *testing.T) {
+	service := domain.SystemDUnit{Name: "backup.service", UnitType: "service"}
+	target := domain.SystemDUnit{Name: "custom.target", UnitType: "target"}
+	timer := domain.SystemDUnit{Name: "backup.timer", UnitType: "timer"}
+
+	tests := []struct {
+		name    string
+		data    domain.AutomationData
+		wantErr string
+	}{
+		{"empty", domain.AutomationData{}, ""},
+		{"valid units", domain.AutomationData{
+			SystemDServices: []domain.SystemDUnit{service, target},
+			SystemDTimers:   []domain.SystemDUnit{timer},
+		}, ""},
+		{"duplicate service", domain.AutomationData{
+			SystemDServices: []domain.SystemDUnit{service, service},
+		}, "duplicate SystemD unit name: backup.service"},
+		{"same name as service and timer", domain.AutomationData{
+			SystemDServices: []domain.SystemDUnit{service},
+			SystemDTimers:   []domain.SystemDUnit{{Name: "backup.service", UnitType: "timer"}},
+		}, "duplicate SystemD unit name: backup.service"},
+		{"timer in the service list", domain.AutomationData{
+			SystemDServices: []domain.SystemDUnit{timer},
+		}, "invalid unit type for service backup.timer: timer"},
+		{"service in the timer list", domain.AutomationData{
+			SystemDTimers: []domain.SystemDUnit{service},
+		}, "invalid unit type for timer backup.service: service"},
+	}
+	am := &AutomationManager{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := am.ValidateAutomationData(&tt.data)
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("unexpected error: %v", err)
+			case tt.wantErr != "" && (err == nil || err.Error() != tt.wantErr):
+				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// sampleData is automation data as the scanners record it.
+func sampleData() *domain.AutomationData {
+	return &domain.AutomationData{
+		SystemDServices: []domain.SystemDUnit{
+			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", Content: serviceUnit, UnitType: "service"},
+			{Name: "custom.target", Path: "/etc/systemd/system/custom.target", Content: targetUnit, UnitType: "target"},
+		},
+		SystemDTimers: []domain.SystemDUnit{
+			{Name: "cleanup.timer", Path: "/etc/systemd/system/cleanup.timer", Content: timerUnit, UnitType: "timer"},
+		},
+		UserCronjobs: []domain.Cronjob{
+			{Path: "/var/spool/cron/crontabs/alice", Content: "0 * * * * echo hi\n", Type: "user"},
+		},
+		SystemCronjobs: []domain.Cronjob{
+			{Path: "/etc/crontab", Content: "17 * * * * root run-parts /etc/cron.hourly\n", Type: "system"},
+			{Path: "/etc/cron.d/backup", Content: "0 3 * * * root /usr/local/bin/backup\n", Type: "cron_d"},
+		},
+	}
+}
+
+// copiesTo matches a `sudo cp` command whose destination is dest.
+func copiesTo(dest string) func(string) bool {
+	return func(cmd string) bool {
+		return strings.HasPrefix(cmd, "sudo cp ") && strings.HasSuffix(cmd, " "+dest)
+	}
+}
+
+func TestGenerateRestorationCommands(t *testing.T) {
+	t.Run("no automation", func(t *testing.T) {
+		if cmds := GenerateRestorationCommands(&domain.AutomationData{}); len(cmds) != 0 {
+			t.Errorf("commands for empty data = %q, want none", cmds)
+		}
+	})
+
+	t.Run("units and cron", func(t *testing.T) {
+		data := sampleData()
+		cmds := GenerateRestorationCommands(data)
+
+		if len(cmds) == 0 || cmds[0] != "echo 'Restoring SystemD units...'" {
+			t.Fatalf("commands = %q, want them to start with the SystemD banner", cmds)
+		}
+
+		reload := slices.Index(cmds, "sudo systemctl daemon-reload")
+		if reload < 0 {
+			t.Fatalf("no daemon-reload in %q", cmds)
+		}
+		for _, unit := range append(slices.Clone(data.SystemDServices), data.SystemDTimers...) {
+			i := slices.IndexFunc(cmds, copiesTo(unit.Path))
+			if i < 0 || i > reload {
+				t.Errorf("no copy of %s before daemon-reload in %q", unit.Path, cmds)
+			}
+		}
+
+		enable := slices.Index(cmds, "sudo systemctl enable --now backup || true")
+		if enable < reload {
+			t.Errorf("backup.service is not enabled after daemon-reload in %q", cmds)
+		}
+
+		cronBanner := slices.Index(cmds, "echo 'Restoring cronjobs...'")
+		if cronBanner < enable {
+			t.Errorf("cron section missing or before the SystemD section in %q", cmds)
+		}
+		if i := slices.Index(cmds, "crontab automation/cron/alice || true"); i < cronBanner {
+			t.Errorf("user crontab not installed in the cron section of %q", cmds)
+		}
+		for _, dest := range []string{"/etc/crontab", "/etc/cron.d/backup"} {
+			if i := slices.IndexFunc(cmds, copiesTo(dest)); i < cronBanner {
+				t.Errorf("no copy of %s in the cron section of %q", dest, cmds)
+			}
+		}
+	})
+
+	t.Run("cron only", func(t *testing.T) {
+		data := &domain.AutomationData{SystemCronjobs: sampleData().SystemCronjobs}
+		cmds := GenerateRestorationCommands(data)
+		if slices.Contains(cmds, "sudo systemctl daemon-reload") {
+			t.Errorf("daemon-reload without any units: %q", cmds)
+		}
+		if len(cmds) != 3 {
+			t.Errorf("commands = %q, want the banner and 2 copies", cmds)
+		}
+	})
+}
+
+func TestGenerateRestorationCommandsEnablesTimers(t *testing.T) {
+	t.Skip("known bug (AGENTS.md §5): timers are enabled by their name without the .timer suffix, so systemctl enables and starts the matching .service instead of the timer; remove this skip in the PR that fixes it")
+
+	cmds := GenerateRestorationCommands(sampleData())
+	enablesTimer := slices.ContainsFunc(cmds, func(cmd string) bool {
+		return strings.Contains(cmd, "systemctl enable") && strings.Contains(cmd, "cleanup.timer")
+	})
+	if !enablesTimer {
+		t.Errorf("no command enables cleanup.timer in %q", cmds)
+	}
+}
+
+func TestBackupAutomation(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	am := &AutomationManager{}
+	if err := am.BackupAutomation(sampleData(), tw); err != nil {
+		t.Fatalf("BackupAutomation: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	got := make(map[string]string)
+	tr := tar.NewReader(&buf)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Mode != 0o644 {
+			t.Errorf("%s has mode %o, want 644", hdr.Name, hdr.Mode)
+		}
+		got[hdr.Name] = string(body)
+	}
+
+	data := sampleData()
+	want := map[string]string{
+		"automation/systemd/backup.service": serviceUnit,
+		"automation/systemd/custom.target":  targetUnit,
+		"automation/systemd/cleanup.timer":  timerUnit,
+		"automation/cron/alice":             data.UserCronjobs[0].Content,
+		"automation/cron/crontab":           data.SystemCronjobs[0].Content,
+		"automation/cron/backup":            data.SystemCronjobs[1].Content,
+	}
+	if len(got) != len(want) {
+		t.Errorf("archive has %d entries, want %d: %v", len(got), len(want), got)
+	}
+	for name, content := range want {
+		if got[name] != content {
+			t.Errorf("%s = %q, want %q", name, got[name], content)
+		}
+	}
+}
+
+// writeUnitTree fills the fake /etc/systemd/system with custom units and the
+// package-managed links a real system has.
+func writeUnitTree(t *testing.T) {
+	t.Helper()
+	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.service"), serviceUnit, 0o644)
+	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.timer"), timerUnit, 0o644)
+	testutil.WriteFile(t, filepath.Join(systemdDir, "custom.target"), targetUnit, 0o644)
+	// Ignored: not a .service, .timer or .target, or no extension at all.
+	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.service.d", "override.conf"), "[Service]\nNice=10\n", 0o644)
+	testutil.WriteFile(t, filepath.Join(systemdDir, "docker.socket"), "[Socket]\n", 0o644)
+	testutil.WriteFile(t, filepath.Join(systemdDir, "README"), "notes\n", 0o644)
+	// Package-managed: links into the distro's unit folders.
+	symlink(t, "/usr/lib/systemd/system/sshd.service", filepath.Join(systemdDir, "sshd.service"))
+	symlink(t, "/lib/systemd/system/getty@.service", filepath.Join(systemdDir, "getty.target.wants", "getty@tty1.service"))
+}
+
+func TestDetectSystemDUnits(t *testing.T) {
+	fakeTree(t)
+	writeUnitTree(t)
+
+	services, timers, err := (&AutomationManager{}).detectSystemDUnits()
+	if err != nil {
+		t.Fatalf("detectSystemDUnits: %v", err)
+	}
+
+	if got, want := unitNames(services), []string{"backup.service", "custom.target"}; !slices.Equal(got, want) {
+		t.Errorf("services = %q, want %q", got, want)
+	}
+	if got, want := unitNames(timers), []string{"backup.timer"}; !slices.Equal(got, want) {
+		t.Errorf("timers = %q, want %q", got, want)
+	}
+
+	wantUnits := map[string]domain.SystemDUnit{
+		"backup.service": {Name: "backup.service", Path: filepath.Join(systemdDir, "backup.service"), Content: serviceUnit, UnitType: "service"},
+		"custom.target":  {Name: "custom.target", Path: filepath.Join(systemdDir, "custom.target"), Content: targetUnit, UnitType: "target"},
+		"backup.timer":   {Name: "backup.timer", Path: filepath.Join(systemdDir, "backup.timer"), Content: timerUnit, UnitType: "timer"},
+	}
+	for _, unit := range append(services, timers...) {
+		if want := wantUnits[unit.Name]; unit != want {
+			t.Errorf("unit %s = %+v, want %+v", unit.Name, unit, want)
+		}
+	}
+}
+
+func TestDetectSystemDUnitsMissingFolder(t *testing.T) {
+	fakeTree(t)
+	services, timers, err := (&AutomationManager{}).detectSystemDUnits()
+	if err != nil || len(services) != 0 || len(timers) != 0 {
+		t.Errorf("detectSystemDUnits() = (%v, %v, %v), want no units and no error", services, timers, err)
+	}
+}
+
+func TestDetectSystemDUnitsEnabledUnitOnce(t *testing.T) {
+	t.Skip("known bug (AGENTS.md §5): Enabled custom units appear twice (once more as a *.wants symlink) and fail validation, so all automation is dropped; remove this skip in the PR that fixes it")
+
+	fakeTree(t)
+	writeUnitTree(t)
+	// What `systemctl enable backup.service` creates.
+	symlink(t, filepath.Join(systemdDir, "backup.service"), filepath.Join(systemdDir, "multi-user.target.wants", "backup.service"))
+
+	am := &AutomationManager{}
+	services, timers, err := am.detectSystemDUnits()
+	if err != nil {
+		t.Fatalf("detectSystemDUnits: %v", err)
+	}
+	if got, want := unitNames(services), []string{"backup.service", "custom.target"}; !slices.Equal(got, want) {
+		t.Errorf("services = %q, want %q", got, want)
+	}
+	data := &domain.AutomationData{SystemDServices: services, SystemDTimers: timers}
+	if err := am.ValidateAutomationData(data); err != nil {
+		t.Errorf("ValidateAutomationData: %v", err)
+	}
+}
+
+func TestDetectSystemDUnitsMaskedUnit(t *testing.T) {
+	t.Skip("known bug (AGENTS.md §5): Masked units (symlinks to /dev/null in /etc/systemd/system) are captured as empty custom units, so restore would write an empty unit file instead of masking the unit; remove this skip in the PR that fixes it")
+
+	fakeTree(t)
+	masked := filepath.Join(systemdDir, "bluetooth.service")
+	symlink(t, "/dev/null", masked)
+
+	am := &AutomationManager{}
+	services, timers, err := am.detectSystemDUnits()
+	if err != nil {
+		t.Fatalf("detectSystemDUnits: %v", err)
+	}
+	cmds := GenerateRestorationCommands(&domain.AutomationData{SystemDServices: services, SystemDTimers: timers})
+
+	if i := slices.IndexFunc(cmds, copiesTo(masked)); i >= 0 {
+		t.Errorf("restore copies a file over the masked unit: %q", cmds[i])
+	}
+	masks := slices.ContainsFunc(cmds, func(cmd string) bool {
+		return strings.Contains(cmd, "systemctl mask") && strings.Contains(cmd, "bluetooth.service")
+	})
+	if !masks {
+		t.Errorf("restore doesn't mask bluetooth.service: %q", cmds)
+	}
+}
+
+func TestDetectCronjobs(t *testing.T) {
+	root := fakeTree(t)
+	crontabs := filepath.Join(root, "var", "spool", "cron", "crontabs")
+	userCron := "# m h dom mon dow command\n0 * * * * echo hi\n"
+	testutil.WriteFile(t, filepath.Join(crontabs, "alice"), userCron, 0o600)
+	testutil.WriteFile(t, filepath.Join(crontabs, "bob"), "0 0 * * * echo bob\n", 0o600)
+	systemCron := "SHELL=/bin/sh\n17 * * * * root run-parts /etc/cron.hourly\n"
+	testutil.WriteFile(t, systemCrontab, systemCron, 0o644)
+	cronD := "0 3 * * * root /usr/local/bin/backup\n"
+	testutil.WriteFile(t, filepath.Join(cronDDir, "backup"), cronD, 0o644)
+	// Skipped: only comments and blank lines, and a folder.
+	testutil.WriteFile(t, filepath.Join(cronDDir, "placeholder"), "# nothing here\n\n   \n", 0o644)
+	testutil.WriteFile(t, filepath.Join(cronDDir, "nested", "job"), cronD, 0o644)
+
+	user, system, err := (&AutomationManager{username: "alice"}).detectCronjobs()
+	if err != nil {
+		t.Fatalf("detectCronjobs: %v", err)
+	}
+
+	wantUser := []domain.Cronjob{
+		{Path: filepath.Join(crontabs, "alice"), Content: userCron, Type: "user"},
+	}
+	if !slices.Equal(user, wantUser) {
+		t.Errorf("user cronjobs = %+v, want %+v", user, wantUser)
+	}
+	wantSystem := []domain.Cronjob{
+		{Path: systemCrontab, Content: systemCron, Type: "system"},
+		{Path: filepath.Join(cronDDir, "backup"), Content: cronD, Type: "cron_d"},
+	}
+	if !slices.Equal(system, wantSystem) {
+		t.Errorf("system cronjobs = %+v, want %+v", system, wantSystem)
+	}
+}
+
+func TestDetectCronjobsNothingThere(t *testing.T) {
+	fakeTree(t)
+	user, system, err := (&AutomationManager{username: "alice"}).detectCronjobs()
+	if err != nil || len(user) != 0 || len(system) != 0 {
+		t.Errorf("detectCronjobs() = (%v, %v, %v), want nothing and no error", user, system, err)
+	}
+}
+
+func TestDetectAutomation(t *testing.T) {
+	root := fakeTree(t)
+	writeUnitTree(t)
+	testutil.WriteFile(t, filepath.Join(root, "var", "spool", "cron", "crontabs", "alice"), "0 * * * * echo hi\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(cronDDir, "backup"), "0 3 * * * root /usr/local/bin/backup\n", 0o644)
+	t.Setenv("USER", "alice")
+
+	am := NewAutomationManager()
+	data, err := am.DetectAutomation()
+	if err != nil {
+		t.Fatalf("DetectAutomation: %v", err)
+	}
+	if got := unitNames(data.SystemDServices); !slices.Equal(got, []string{"backup.service", "custom.target"}) {
+		t.Errorf("services = %q", got)
+	}
+	if got := unitNames(data.SystemDTimers); !slices.Equal(got, []string{"backup.timer"}) {
+		t.Errorf("timers = %q", got)
+	}
+	if len(data.UserCronjobs) != 1 || len(data.SystemCronjobs) != 1 {
+		t.Errorf("cronjobs = %+v / %+v, want 1 user and 1 system", data.UserCronjobs, data.SystemCronjobs)
+	}
+	if err := am.ValidateAutomationData(data); err != nil {
+		t.Errorf("detected data fails validation: %v", err)
+	}
+}
+
+func TestNewAutomationManagerUsername(t *testing.T) {
+	t.Setenv("USER", "alice")
+	t.Setenv("USERNAME", "bob")
+	if got := NewAutomationManager().username; got != "alice" {
+		t.Errorf("username = %q, want alice from $USER", got)
+	}
+
+	t.Setenv("USER", "")
+	if got := NewAutomationManager().username; got != "bob" {
+		t.Errorf("username = %q, want bob from $USERNAME when $USER is empty", got)
+	}
+}

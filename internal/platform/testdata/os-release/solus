@@ -1,0 +1,6 @@
+NAME="Solus"
+VERSION="4.5"
+ID="solus"
+VERSION_CODENAME=resilience
+VERSION_ID="4.5"
+PRETTY_NAME="Solus 4.5 Resilience"
