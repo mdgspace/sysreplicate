@@ -1,0 +1,115 @@
+name: CI
+
+# No workflow_dispatch: a manual run has no diff, so the lint action would check the
+# whole tree and fail on old problems. Use "Re-run jobs" on an existing run instead.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A pull request's runs share a group, so a new push cancels the superseded run.
+  # Every other run gets its own group, so no push to main is skipped.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The minimum version in go.mod, so the go directive stays honest.
+          - label: go.mod version
+            go-version-file: go.mod
+          # The newest release, to catch new vet checks and deprecations early.
+          - label: stable Go
+            go-version: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go-version }}
+          go-version-file: ${{ matrix.go-version-file }}
+
+      - name: Check go.mod and go.sum are tidy
+        run: go mod tidy -diff
+
+      - name: Verify module checksums
+        run: go mod verify
+
+      - name: Build
+        run: go build ./...
+
+      - name: Build for linux/arm64
+        run: go build ./...
+        env:
+          GOARCH: arm64
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # only-new-issues reads the pull request diff through the GitHub API.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # On pull requests HEAD is a merge commit; HEAD^1 is the base it merges into.
+          fetch-depth: 2
+
+      # golangci-lint cannot load packages built by a Go newer than the one it was
+      # compiled with (v2.16.0: Go 1.27). Bump this together with `version` below.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+
+      # The tree is not gofmt-clean yet, so only the Go files a pull request changes
+      # are checked, as whole files: format each file you touch, leave the rest alone.
+      - name: Check gofmt on changed Go files
+        id: gofmt
+        if: github.event_name == 'pull_request'
+        run: |
+          changed="$RUNNER_TEMP/changed-go-files"
+          git diff -z --name-only --diff-filter=ACMR HEAD^1 HEAD -- '*.go' > "$changed"
+          mapfile -d '' files < "$changed"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No Go files changed."
+            exit 0
+          fi
+          unformatted=$(gofmt -l -- "${files[@]}")
+          if [ -n "$unformatted" ]; then
+            echo "::error::Changed Go files are not gofmt-formatted. Run gofmt -w on them."
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "All ${#files[@]} changed Go files are formatted."
+
+      # Also runs when only the gofmt step failed, so both kinds of problem show at once.
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        if: success() || steps.gofmt.outcome == 'failure'
+        with:
+          # Dependabot doesn't update this; bump it by hand together with go-version above.
+          version: v2.16.0
+          # The existing code has known lint problems (unchecked Close errors, loose file
+          # modes). Only lines a change touches are checked, so old code is cleaned up as it
+          # is edited instead of in one large commit. This is deliberate.
+          only-new-issues: true
