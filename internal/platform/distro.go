@@ -54,9 +54,12 @@ func extractField(data, prefix string) string {
 	return ""
 }
 
+// osReleaseFiles are the files readOSRelease tries, in order. It is a variable
+// only so tests can point it at fixtures; production code never changes it.
+var osReleaseFiles = []string{domain.OsReleasePath, "/etc/lsb-release", "/etc/issue"}
+
 func readOSRelease() (string, error) {
-	paths := []string{domain.OsReleasePath, "/etc/lsb-release", "/etc/issue"}
-	for _, p := range paths {
+	for _, p := range osReleaseFiles {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			continue

@@ -38,6 +38,14 @@ func NewUnifiedBackupManager() *UnifiedBackupManager {
 	return &UnifiedBackupManager{}
 }
 
+// Steps of CreateUnifiedBackup that read the host. They are variables only so
+// tests can replace them and stay independent of the host's distro, systemd
+// units and cron files; production code never changes them.
+var (
+	detectDistro        = platform.DetectDistro
+	runAutomationBackup = (*UnifiedBackupManager).backupAutomation
+)
+
 // complete system backup including keys, dotfiles, and packages
 func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passphrase string) error {
 	fmt.Println("Starting unified system backup...")
@@ -58,7 +66,7 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 		username = os.Getenv("USERNAME")
 	}
 
-	distro, baseDistro := platform.DetectDistro()
+	distro, baseDistro := detectDistro()
 	packages := platform.FetchPackages(baseDistro)
 
 	fmt.Printf("Detected distro: %s (%s)\n", distro, baseDistro)
@@ -104,7 +112,7 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 
 	// 3. Backup automation files
 	fmt.Println("Backing up automation files...")
-	err = ubm.backupAutomation(backupData)
+	err = runAutomationBackup(ubm, backupData)
 	if err != nil {
 		fmt.Printf("Warning: Automation backup failed: %v\n", err)
 	}

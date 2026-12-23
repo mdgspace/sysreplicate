@@ -15,6 +15,10 @@ var string_list = []string{
 	"Backup dotfiles only",
 }
 
+// showOptions shows the menu and returns the chosen item. It is a variable only
+// so tests can choose without a terminal; production code never changes it.
+var showOptions = tui.PublicOptions
+
 // Run is the entry point for the system orchestrator.
 func Run() {
 	osType := runtime.GOOS
@@ -41,7 +45,7 @@ func Run() {
 
 // showMenu displays the main menu for Linux users
 func showMenu() {
-	choice, err := tui.PublicOptions(string_list)
+	choice, err := showOptions(string_list)
 	if err != nil {
 		tui.PrintError([]string{"Menu error: " + err.Error()})
 		return
