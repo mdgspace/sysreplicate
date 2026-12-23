@@ -4,7 +4,7 @@ A small Go program for people who reinstall or switch Linux distributions and wa
 
 > **SysReplicate is a Linux-only setup snapshot.** It is not a disk clone, not Timeshift, and not a full home-folder backup. You pick an action from a terminal menu (entry point `cmd/sysreplicate/main.go`). There is no website, no flags, and no config file. Flatpak and Snap lists are always recorded, empty when the tool is missing, so the generated script installs Flatpak and snapd even if the old system had neither.
 
-Build with Go 1.25.0 or newer (the `go.mod` minimum). Linux only: on macOS, Windows and other systems it prints an error and stops.
+Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Windows and other systems it prints an error and stops.
 
 ---
 
@@ -146,7 +146,7 @@ flowchart TD
 
 ## 4. Quickstart
 
-Need: Linux, Go 1.25+, and the usual package-query tools (`dpkg-query`, `pacman`, `rpm`, …).
+Need: Linux, Go 1.26+, and the usual package-query tools (`dpkg-query`, `pacman`, `rpm`, …).
 
 ```bash
 git clone https://github.com/mdgspace/sysreplicate.git

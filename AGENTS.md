@@ -44,7 +44,7 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 | Lint, as CI does | `golangci-lint run --new-from-merge-base=origin/main` (golangci-lint v2.16.0, config in `.golangci.yml`) |
 | Vulnerability scan | `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...` |
 
-- Go version: `go.mod` declares `go 1.25.0` as the minimum. Go 1.25 no longer gets upstream fixes (only 1.26 and 1.27 do), so build releases with a current Go.
+- Go version: `go.mod` declares `go 1.26.0` as the minimum, because `golang.org/x/crypto`, `x/sys` and `x/text` require it. Only Go 1.26 and 1.27 get upstream fixes, so build releases with a current Go.
 - Generated files (tarballs, scripts, package JSON) go to `dist/` relative to the current directory. `dist/` is gitignored; never commit it. Build the binary into `dist/` too: a binary at the repo root is not ignored and can be committed by accident.
 - Restore writes outside `dist/`: dotfiles go into `$HOME`, and keys go to the absolute paths recorded at backup time.
 - Running a backup reads your real `~/.ssh` and `~/.gnupg`, and running a restore overwrites files in your home folder. Test risky changes in a VM or container, not on your own system.
