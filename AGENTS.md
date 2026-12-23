@@ -275,7 +275,16 @@ Then change the "Last verified" line at the top to today's date and the commit y
 
 Claude Code (2.1.277 or later) loads this file automatically as long as there is no `CLAUDE.md` or `CLAUDE.local.md` in the repo or a folder above it. If you ever add one, put `@AGENTS.md` on its first line, or Claude Code stops reading this file.
 
-### 6.2 Feature context files (mandatory)
+### 6.2 Keep the README current (mandatory)
+
+Every PR must leave `README.md` accurate. Before you open a PR, check the README against the code as it will be after your change. If anything in it is stale or wrong, fix it **in the same PR**, even if your change didn't cause it. A PR that leaves the README outdated is not finished.
+
+Things that go stale most often: file and line counts, commands, file paths, menu options, output locations, supported distros, statements about tests or CI, and known limitations.
+
+- Fix the facts and keep the README's structure and voice. Don't rewrite sections that are still correct.
+- List the README statements you corrected in the PR description, so reviewers can check them.
+
+### 6.3 Feature context files (mandatory)
 
 Every new feature gets a context file at **`docs/context/<feature>.md`**, written in the same PR as the code. It must follow [`docs/context/TEMPLATE.md`](docs/context/TEMPLATE.md). Keep every section; write "None" if a section does not apply.
 
@@ -295,11 +304,11 @@ Rules:
 - Features that existed before this rule have no context files yet. Whoever next adds to or changes the behaviour of one of them (anything beyond a pure bug fix) writes its context file in that PR.
 - Before you edit a feature, read its context file. Treat its *Intentional limitations* and *Left for later* sections as decisions, not mistakes.
 
-### 6.3 Keep the vision doc in sync
+### 6.4 Keep the vision doc in sync
 
 When you implement or change a feature that has an ID in `docs/vision/VISION.md`, update its Status cell (⬜, 🟡 or ✅) in the same PR, and list the IDs in the PR description. New ideas that are not in the catalogue get a new row with the next free ID in the right group.
 
-### 6.4 Code style
+### 6.5 Code style
 
 - Write simple, readable Go. No clever one-liners or deep abstractions; small functions with clear names.
 - Handle edge cases: empty input, missing files, missing commands, permission errors, partial failures.
@@ -312,7 +321,7 @@ When you implement or change a feature that has an ID in `docs/vision/VISION.md`
 - New code comes with `_test.go` table tests. Test parsers against recorded command output in a `testdata/` folder next to the package. Sort map keys before comparing generated output.
 - Comment only where the intent isn't obvious from the code.
 
-### 6.5 Commits and pull requests
+### 6.6 Commits and pull requests
 
 - Commit subjects use Conventional Commits without a scope: `<type>: <Message>`, with the first letter after the colon capitalised. Example: `fix: Skip wants symlinks when scanning systemd units`. Older commits in the history use scopes such as `docs(readme):`; don't copy them.
 - Allowed types: `feat`, `fix`, `refactor`, `docs`, `style`, `test`, `chore`, `perf`, `build`, `ci`.
@@ -328,8 +337,8 @@ Copy this into the PR description and tick each item:
 - [ ] CI is green: tidy check, build, vet, tests, gofmt on changed files, golangci-lint, govulncheck
 - [ ] Tests added or updated for the changed code
 - [ ] AGENTS.md updated, or still accurate (§6.1)
-- [ ] `docs/context/<feature>.md` added or updated from TEMPLATE.md, or the PR says why not (§6.2)
-- [ ] VISION.md status updated for the IDs touched (§6.3)
-- [ ] README updated if user-facing behaviour changed
+- [ ] `docs/context/<feature>.md` added or updated from TEMPLATE.md, or the PR says why not (§6.3)
+- [ ] VISION.md status updated for the IDs touched (§6.4)
+- [ ] README checked against the code, and anything stale fixed (§6.2)
 - [ ] Archive format changes called out (old backups affected?)
 ```

@@ -5,7 +5,7 @@ How to use this template:
 1. Copy it to docs/context/<feature>.md, using kebab-case (for example gpg-export.md).
 2. Fill in every section. Write "None" when a section does not apply; do not delete sections.
 3. Delete these HTML comments when you are done.
-4. Update this file in every PR that changes the feature (see AGENTS.md §6.2).
+4. Update this file in every PR that changes the feature (see AGENTS.md §6.3).
 
 The reader is a future agent or contributor who has the code but not your conversation.
 Explain *why*, not just *what*. The code already shows what.
