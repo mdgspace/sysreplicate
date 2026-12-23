@@ -19,7 +19,7 @@ Instructions for AI coding agents (and the humans working with them) on SysRepli
 
 ## 1. What this project is
 
-SysReplicate is a Linux-only Go program for people who reinstall or switch distributions. On the old system it packs SSH/GPG keys, a fixed list of dotfiles, the installed package list, custom systemd units (`.service`, `.timer` and `.target` only) and system cron files into one tarball. On the new system it writes keys and dotfiles back and generates a shell script that reinstalls packages and is meant to restore the automation files (that part is broken today; see §5).
+SysReplicate is a Linux-only Go program for people who reinstall or switch distributions. On the old system it packs SSH/GPG keys, a fixed list of dotfiles, the installed package list, custom systemd units (`.service`, `.timer` and `.target` only) and cron files (the user's crontab and system cron) into one tarball. On the new system it writes keys and dotfiles back and generates a shell script that reinstalls packages and is meant to restore the automation files (that part is broken today; see §5).
 
 The long-term goal is to be the only tool anyone needs to hop distros. The full plan, with a stable ID for every feature (such as `TR-03`), is in [`docs/vision/VISION.md`](docs/vision/VISION.md). Today's user-facing behaviour is described in the [README](README.md).
 
@@ -61,7 +61,7 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 | `dependabot.yml` | Monthly, 7-day cooldown | One grouped PR for GitHub Actions, one for Go modules |
 
 Decisions in the CI setup that are deliberate, not gaps:
-- Lint and gofmt look only at what a change touches, because the existing code has about 20 errcheck, 9 gosec and 15 gofmt findings. Widen them to the whole tree only after a dedicated cleanup commit makes it pass.
+- Lint and gofmt look only at what a change touches, because the existing code has 20 errcheck, 9 gosec, 2 unused and 1 staticcheck findings, and 15 files that aren't gofmt-clean. Widen them to the whole tree only after a dedicated cleanup commit makes it pass.
 - gofmt is a separate step, not a golangci-lint formatter. In new-issues mode golangci-lint checks formatting only on changed lines, and in testing it missed some of those. The step checks whole files, so renaming an unformatted file also asks for it to be formatted.
 - The lint job pins Go to 1.27.x instead of `stable`, because golangci-lint can't load packages built by a newer Go than the one it was compiled with. Bump that Go version and the golangci-lint `version` together, by hand. Dependabot updates neither, nor the govulncheck version.
 - `ci.yml` can't be started by hand. A manual run has no diff, so lint would check the whole tree and fail on old problems. Use "Re-run jobs" instead.
@@ -125,7 +125,7 @@ The table describes the intended layering. Two places in today's code break it; 
 | | `encrypt.go` | `DeriveKey` (Argon2id), `NewKeyDerivationParams`, `EncryptFile` (AES-256-GCM), `HashPayload`, `VerifyHash` |
 | | `key.go` | `BackupManager.CreateBackup` (keys-only backup), `processCustomPaths`, `GetCustomPaths` (prompts for extra key paths) |
 | | `search.go` | `searchStandardLocations`, `discoverKeyFiles`, `isKeyFile` (matches by file name patterns) |
-| | `dotfile_scanner.go` | `ScanDotfiles()`: for each path in `domain.DotfilePaths`, records folders without walking them, reads files, and marks files containing a NUL byte as binary (binary files are never backed up) |
+| | `dotfile_scanner.go` | `ScanDotfiles()`: for each path in `domain.DotfilePaths`, records folders without walking them, reads files, and marks files containing a NUL byte as binary (binary files are left out of the full backup, but the dotfiles-only tarball still includes them) |
 | | `dotfiles_backup.go` | `DotfileBackupManager.CreateDotfileBackup` (dotfiles-only tarball) |
 | `internal/core/automation` | `automation.go` | `AutomationManager`, `DetectAutomation`, `isCustomSystemDUnit` (symlink check against package dirs), `getSystemDUnitStatus` (stub that always returns false) |
 | | `scanner.go` | `detectSystemDUnits` (walks `/etc/systemd/system`, keeps only `.service`, `.timer` and `.target`), `detectCronjobs` |
@@ -136,7 +136,7 @@ The table describes the intended layering. Two places in today's code break it; 
 | | `metadata.go` | `GenerateMetadata` (package JSON for menu option 3) |
 | `internal/platform` | `distro.go` | `knownDistros` map, `DetectDistro() (distro, baseDistro)`, `IsImmutableDistro()` |
 | | `packages.go` | `FetchPackages(baseDistro)` runs the fetch command for the family, plus Flatpak and Snap |
-| `internal/domain` | `constants.go` | Output paths, install and fetch command strings per family, `DotfilePaths`, key locations and patterns, package-managed systemd dirs |
+| `internal/domain` | `constants.go` | Output paths (except the keys-only tarball path, hard-coded in `key.go`), install and fetch command strings per family, `DotfilePaths`, key locations and patterns, package-managed systemd dirs |
 | | `metadata.go` | `SystemInfo`, `KeyDerivationParams`, `BackupData`, `EncryptedKey`, `Dotfile`, `BackupMetadata` |
 | | `automation.go` | `AutomationData`, `SystemDUnit`, `Cronjob` |
 | `internal/util` | `logging.go` | `Logger` with Debug/Info/Warn/Error levels (used by the automation package) |
@@ -156,7 +156,7 @@ The table describes the intended layering. Two places in today's code break it; 
 
 **Menu 3, packages only** (`ui.RunPackageReplication`): `DetectDistro` → `FetchPackages` → `dist/sys-info/package.json` and `dist/setup.sh`.
 
-**Menu 4, keys only** (`ui.RunKeysBackup`): passphrase → `BackupManager.CreateBackup` → `dist/key-backup-<timestamp>.tar.gz`. Nothing creates `dist/` on this path, so it fails if `dist/` doesn't exist yet. Menu 2 cannot restore this format.
+**Menu 4, keys only** (`ui.RunKeysBackup`): passphrase → `backup.GetCustomPaths` → `BackupManager.CreateBackup` → `dist/key-backup-<timestamp>.tar.gz`. Nothing creates `dist/` on this path, so it fails if `dist/` doesn't exist yet. Menu 2 cannot restore this format.
 
 **Menu 5, dotfiles only** (`ui.RunDotfileBackup`): `CreateDotfileBackup` → `dist/dotfile-backup.tar.gz` (unencrypted, overwritten each time). Menu 2 cannot restore this format.
 
@@ -174,7 +174,7 @@ The table describes the intended layering. Two places in today's code break it; 
 
 Quirks of `unified_backup.json` that tests and readers must expect:
 - `system_info.distro` and `system_info.base_distro` are always empty. The real values are in the top-level `distro` and `base_distro` fields.
-- `automation` is `null` when automation validation fails, which happens on most systems with an enabled custom unit (see §5).
+- `automation` is `null` when automation validation fails, which happens on any system with an enabled custom unit (see §5).
 - `packages` keys come from `FetchPackages`: `official_packages`, `yay_packages` (Arch foreign packages), `flatpak_packages`, `snap_packages`.
   - `flatpak_packages` and `snap_packages` are always present. When the tool isn't installed they hold `[""]`, which also adds 1 each to the printed package total.
   - `official_packages` is missing for unknown families.
@@ -241,15 +241,17 @@ These are real defects, not design choices. Fixes are planned in [VISION Phase 0
 | Enabled custom units appear twice (once more as a `*.wants` symlink) and fail validation, so all automation is dropped | `internal/core/automation/scanner.go`, `backup.go` |
 | Automation files are never unpacked on restore, so the script's `sudo cp` lines fail. Because of `set -e`, the script stops at the first one, and cron restoration never runs | `internal/core/backup/restore.go`, `internal/core/automation/restore.go` |
 | Unguarded lines (Flatpak, snapd and yay bootstrap, `sudo cp`) also stop the whole script under `set -e` when they fail | `internal/core/generator/scripts.go`, `internal/core/automation/restore.go` |
+| The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are `[""]` rather than absent. On Arch, `pacman -S snapd` fails (snapd is not in the official repos), which stops the script | `internal/platform/packages.go`, `internal/core/generator/scripts.go` |
 | The yay bootstrap runs `pacman -S yay`, but yay is only in the AUR, so it fails on plain Arch | `internal/core/generator/scripts.go` |
 | User crontabs are read only from Debian's `/var/spool/cron/crontabs/$USER`, which normally needs root; all of `/etc/crontab` and `/etc/cron.d` is captured, including package-provided files | `internal/domain/constants.go`, `internal/core/automation/scanner.go` |
 | The GPG public keyring (`pubring.kbx`, `public-keys.d/pubring.db`) is not matched | `internal/domain/constants.go`, `search.go` |
-| A wrong passphrase still overwrites dotfiles and prints "completed successfully"; "Keys restored" shows the number of keys in the archive, not the number restored | `internal/core/backup/restore.go` |
+| A wrong passphrase still overwrites dotfiles and prints "completed successfully"; "Keys restored" shows the number of keys in the archive, not the number restored, and "Dotfiles restored" counts every scanned entry, including `~/.config` and binary files | `internal/core/backup/restore.go` |
 | Keys are restored to the old machine's absolute paths (such as `/home/olduser/.ssh/...`), while dotfiles go to the new `$HOME`; a different username breaks key restore | `internal/core/backup/restore.go` |
 | `~/.ssh` and `~/.gnupg` are created with mode 0755 on restore | `internal/core/backup/restore.go` |
 | Tar entries under `dotfiles/` are not checked for `..`, so a crafted archive can write outside `$HOME`; the unkeyed hash doesn't prevent this | `internal/core/backup/restore.go` |
 | The passphrase is echoed while typing | `internal/ui/backup_integration.go` |
 | `.npmrc` and shell history are stored in plain text, twice | `internal/domain/constants.go`, `unified_backup.go` |
+| Masked units (symlinks to `/dev/null` in `/etc/systemd/system`) are captured as empty custom units, so restore would write an empty unit file instead of masking the unit | `internal/core/automation/automation.go`, `internal/core/automation/restore.go` |
 | Package names, unit names and file paths are written unquoted into the install script, whose lines call `sudo` | `internal/core/generator/scripts.go`, `internal/core/automation/restore.go` |
 | Menu 4 (keys only) fails when `dist/` doesn't exist | `internal/ui/backup_integration.go`, `internal/core/backup/key.go` |
 | Pressing `q` in the menu prints "Invalid choice. Please select 1-5." | `internal/ui/orchestrator.go` |

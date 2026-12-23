@@ -511,6 +511,8 @@ Small, independent fixes. No design decisions needed.
 | Check the passphrase before touching any file, and report real counts | — | `internal/core/backup/restore.go` |
 | Reject `..` and absolute paths in archive entries | — | `internal/core/backup/restore.go` |
 | Create `dist/` for keys-only backups; don't print an error when the user quits; fix the restore banner's date format | — | `internal/ui/`, `internal/core/backup/` |
+| Leave Flatpak and snapd out of the install script when the old system didn't use them | — | `internal/platform/packages.go`, `internal/core/generator/scripts.go` |
+| Skip masked units (symlinks to `/dev/null`) when collecting custom units | ETC-01 | `internal/core/automation/automation.go` |
 | First tests: distro detection and each package parser | — | new `*_test.go` files |
 
 Already in place and kept as they are: ARC-01, CFG-01, SEC-06.

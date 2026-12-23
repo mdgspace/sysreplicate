@@ -2,9 +2,9 @@
 
 A small Go program for people who reinstall or switch Linux distributions and want their keys, a few config files, package lists, and homemade services in one archive.
 
-> **SysReplicate is a Linux-only setup snapshot.** It is not a disk clone, not Timeshift, and not a full home-folder backup. You pick an action from a terminal menu (`cmd/sysreplicate/main.go`). There is no website, no flags, and no config file. If Flatpak or Snap is missing, those extra package lists are skipped.
+> **SysReplicate is a Linux-only setup snapshot.** It is not a disk clone, not Timeshift, and not a full home-folder backup. You pick an action from a terminal menu (entry point `cmd/sysreplicate/main.go`). There is no website, no flags, and no config file. Flatpak and Snap lists are always recorded, empty when the tool is missing, so the generated script installs Flatpak and snapd even if the old system had neither.
 
-Runtime: Go 1.25.0, Linux only. macOS and Windows print an error and stop.
+Build with Go 1.25.0 or newer (the `go.mod` minimum). Linux only: on macOS, Windows and other systems it prints an error and stops.
 
 ---
 
@@ -14,8 +14,8 @@ Runtime: Go 1.25.0, Linux only. macOS and Windows print an error and stop.
 - Private keys are locked with a **passphrase** (the secret you type). That passphrase is never saved in the archive.
 - Restore puts keys and config files back, then **writes a shell script** for packages. It does not install packages for you.
 - Linux flavours are grouped into **9 families** (Debian-like, Arch-like, and so on) so Ubuntu and Mint both use `apt`.
-- Output goes to `dist/` (gitignored). Overwriting files needs a `y`.
-- **27** Go files. No tests yet. CI builds, vets and lints every pull request.
+- Generated files go to `dist/` in the folder you run it from (gitignored in this repo). Restore overwrites files in your home folder after a single `y`.
+- **27** Go files. No tests yet. CI builds, vets, tests and lints every pull request and runs govulncheck.
 
 ## Table of contents
 
@@ -66,7 +66,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Analogy.** A hotel safe: the combination stays in your head. The safe only records which lock model it is.
 
-**Limits.** A weak passphrase is still weak. Typing is visible on screen. Archives from before this change cannot be opened.
+**Limits.** A weak passphrase is still weak. Typing is visible on screen. Keys in archives made before this change can’t be decrypted; their dotfiles and package script still restore.
 
 **Read next.** [Argon2 (Wikipedia)](https://en.wikipedia.org/wiki/Argon2) — why it is slow on purpose. [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html) if you want the spec.
 
@@ -78,7 +78,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Analogy.** A locked cash envelope plus a barcode on the packing list. The barcode catches a smudge in transit. It does not stop someone who reprints both the list and the barcode.
 
-**Limits.** SHA-256 here is a checksum, not a keyed stamp. Dotfile-only archives have no fingerprint. If the hash file is missing, the check is skipped.
+**Limits.** SHA-256 here is a checksum, not a keyed stamp. Dotfile-only archives have no fingerprint. If the hash file is missing, the check is skipped. Dotfiles, including `~/.npmrc` tokens and shell history, are stored unencrypted, twice: inside the JSON and under `dotfiles/`.
 
 **Read next.** [Galois/Counter Mode (Wikipedia)](https://en.wikipedia.org/wiki/Galois/Counter_Mode) — encrypt and authenticate together. [SHA-2 (Wikipedia)](https://en.wikipedia.org/wiki/SHA-2) — what a fingerprint is.
 
@@ -86,11 +86,11 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Constraint.** There are dozens of Linux names (Pop, Endeavour, Rocky). Teaching the program a unique install command for each one does not scale. Pop!_OS should still use `apt`.
 
-**How it works.** It reads `/etc/os-release`, then a fallback list (`ID_LIKE`). Twenty names collapse to **nine families**. Ubuntu and Mint both become `debian`. Install scripts use the **family** command, not the pretty name. Code: `internal/platform/distro.go`.
+**How it works.** It reads `/etc/os-release`, then a fallback list (`ID_LIKE`). Twenty names collapse to **nine families**. Ubuntu and Mint both become `debian`. Install scripts use the **family** command of the system that was backed up, not the pretty name. Code: `internal/platform/distro.go`.
 
 **Analogy.** Airline alliances: you follow the alliance boarding rules, not a unique ritual per paint job.
 
-**Limits.** Package **names** are not translated. Ubuntu names on Fedora will fail (the script continues). Silverblue-style systems (read-only OS, updates like Git for binaries) get a warning; the script is still ordinary `dnf`/`apt`. See [OSTree](https://en.wikipedia.org/wiki/OSTree).
+**Limits.** The script uses the package manager of the distro the backup was made on, not the one you restore on, so an Ubuntu backup restored on Fedora writes `apt-get` lines that all fail (the script continues). Package **names** are not translated either. Only Arch records a clean package list today; the other families’ lists carry versions or the wrong columns, so most of their install lines fail even on the same distro. Silverblue-style systems (read-only OS, updates like Git for binaries) get a warning; the script is still ordinary `dnf`/`apt`. See [OSTree](https://en.wikipedia.org/wiki/OSTree).
 
 **Read next.** [os-release(5)](https://www.freedesktop.org/software/systemd/man/250/os-release.html) — `ID` vs `ID_LIKE`.
 
@@ -102,7 +102,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Analogy.** Movers leave boxes in the hallway and a punch-list for the electrician. They do not open the breaker panel.
 
-**Limits.** The script copies `automation/…` from the current folder. Restore does **not** unpack those files for you yet (TODO in `restore.go`). That gap is [§12.1](#121-extract-automation-beside-the-install-script).
+**Limits.** The script copies `automation/…` from the current folder. Restore does **not** unpack those files for you yet (TODO in `restore.go`), and because the script uses `set -e`, it stops at the first `sudo cp` that fails. That gap is [§12.1](#121-extract-automation-beside-the-install-script).
 
 **Read next.** This split is local to those files. No external write-up; the paragraph above is the source.
 
@@ -114,7 +114,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Analogy.** Photocopy the notes in the margins, not the rented textbook.
 
-**Limits.** The program does not ask systemd “was this actually enabled?” — it always emits `enable --now` for every custom unit it kept.
+**Limits.** The program does not ask systemd “was this actually enabled?” — it always emits `enable --now` for every custom service and timer it kept. Today an enabled unit’s `*.wants/` link is counted as a second copy, the duplicate check fails, and no services, timers or cron files go into the archive.
 
 **Read next.** [systemd (Wikipedia)](https://en.wikipedia.org/wiki/Systemd) — units and where they live. [systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/249/systemd.unit.html) — admin path vs package path.
 
@@ -142,7 +142,7 @@ flowchart TD
 | Family mapping | `internal/platform/distro.go` |
 | Script, don’t sudo | `generator/scripts.go` |
 | Custom units only | `internal/core/automation/` |
-| Menu | `internal/tui/tea.go` |
+| Menu | `internal/ui/orchestrator.go`, `internal/tui/` |
 
 ## 4. Quickstart
 
@@ -154,7 +154,7 @@ cd sysreplicate
 go run ./cmd/sysreplicate
 ```
 
-Or `go build -o sysreplicate ./cmd/sysreplicate` then `./sysreplicate`. There is no root `main.go`.
+Or `go build -o dist/sysreplicate ./cmd/sysreplicate` then `./dist/sysreplicate`. There is no root `main.go`.
 
 **Backup:** menu 1 → passphrase twice → Enter through extra key paths → copy `dist/unified-backup-*.tar.gz`.
 
@@ -165,24 +165,24 @@ chmod +x dist/restored_packages_install.sh
 ./dist/restored_packages_install.sh
 ```
 
-Same username on the new machine helps keys land in the same home path. Cross-distro package names will miss. Prefer a **full** backup if you want menu restore — key-only tarballs are not wired up yet.
+Use the same username on the new machine: keys are written back to their old absolute paths (such as `/home/olduser/.ssh/id_ed25519`), while dotfiles go to your current home. Cross-distro package names will miss. Prefer a **full** backup if you want menu restore — key-only tarballs are not wired up yet.
 
 ## 5. Configuration
 
-No environment variables. Paths are constants in `internal/domain/constants.go`.
+No settings by environment variable; the code only reads `$HOME` and `$USER`. Paths are constants in `internal/domain/constants.go` (the keys-only path is in `internal/core/backup/key.go`).
 
 | What | Where |
 |------|--------|
-| All output | `dist/` |
+| Generated files | `dist/` in the current folder |
 | Full backup | `dist/unified-backup-<timestamp>.tar.gz` |
 | Keys only | `dist/key-backup-<timestamp>.tar.gz` |
 | Dotfiles only | `dist/dotfile-backup.tar.gz` (overwritten) |
 | Package list | `dist/sys-info/package.json` |
 | Package script | `dist/setup.sh` (menu 3) or `dist/restored_packages_install.sh` (menu 2) |
 
-**Dotfiles scanned:** `~/.bashrc`, `~/.zshrc`, `~/.vimrc`, `~/.config`, `~/.bash_history`, `~/.zsh_history`, `~/.gitconfig`, `~/.profile`, `~/.npmrc`. Directories are not walked; binary files are skipped.
+**Dotfiles scanned:** `~/.bashrc`, `~/.zshrc`, `~/.vimrc`, `~/.config`, `~/.bash_history`, `~/.zsh_history`, `~/.gitconfig`, `~/.profile`, `~/.npmrc`. Directories are not walked; binary files are left out of the full backup (the dotfiles-only tarball still includes them).
 
-**Keys scanned:** `~/.ssh/`, `~/.gnupg/`, plus optional extra paths. Modern GnuPG’s `pubring.kbx` is mostly missed — see [§12.3](#123-backup-the-gpg-layout-people-actually-use).
+**Keys scanned:** files under `~/.ssh/`, `~/.gnupg/` and any extra paths whose names look like keys: `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `*.pub`, `*.pem`, `*.key`, `config`, `known_hosts`, `authorized_keys` and old GnuPG names. A private key with another name, such as `~/.ssh/github`, is skipped. Modern GnuPG’s private keys (`private-keys-v1.d/*.key`) are picked up, but its public keyring (`pubring.kbx`) is not — see [§12.3](#123-backup-the-gpg-layout-people-actually-use).
 
 ## 6. Directory tree
 
@@ -197,13 +197,18 @@ internal/
   platform/                  # distro + packages
   domain/                    # constants + structs
   util/logging.go
+docs/
+  vision/VISION.md           # long-term plan, every feature with an ID
+  context/                   # per-feature design notes (TEMPLATE.md)
+AGENTS.md                    # architecture and rules for contributors and AI agents
+.github/                     # CI workflows + Dependabot
 ```
 
 27 Go files. No tests, Docker, or LICENSE on `main`.
 
 ## 7. Interfaces
 
-The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arrows or `j`/`k`, Enter to pick, `q` to quit.
+The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arrows or `j`/`k`, Enter to pick, `q` to quit (it then prints a stray “Invalid choice” message).
 
 ### 7.1 Menu actions (5)
 
@@ -212,7 +217,7 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 | Create Complete System Backup (Recommended) | passphrase, confirmed | One tarball: keys + configs + packages + homemade services |
 | Restore System from Backup | file exists; `y`; passphrase | Writes keys/configs home; writes the install script |
 | Generate package replication files only | none | JSON + `setup.sh` |
-| Backup SSH/GPG keys only | passphrase, confirmed | Key tarball (no TUI restore yet) |
+| Backup SSH/GPG keys only | passphrase, confirmed | Key tarball (no TUI restore yet; fails if `dist/` doesn’t exist yet) |
 | Backup dotfiles only | none | Config tarball, unencrypted (no TUI restore yet) |
 
 ## 8. Data model
@@ -222,7 +227,7 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 | Inside the archive | What it is |
 |--------------------|------------|
 | `integrity.hash` | SHA-256 fingerprint of the JSON |
-| `unified_backup.json` | Metadata, encrypted keys, package lists |
+| `unified_backup.json` | Metadata, encrypted keys, dotfile contents (plain text), package lists, automation data |
 | `dotfiles/…` | The scanned config files |
 | `automation/…` | Homemade service/cron file bodies |
 
@@ -240,14 +245,14 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 | nixos | nixos | `nix-env` |
 | gentoo | gentoo | `emerge` |
 
-Flatpak/Snap lists are added when those programs exist.
+Flatpak and Snap lists are always written, empty when the program is missing. The generated script then installs Flatpak and snapd on the new system if they’re absent, even when the old system had neither.
 
 ## 9. Testing
 
 There are no `*_test.go` files yet. CI (`.github/workflows/`) builds, vets and runs `go test -race ./...` on every pull request, so new tests run automatically.
 
 ```bash
-go build -o sysreplicate ./cmd/sysreplicate
+go build -o dist/sysreplicate ./cmd/sysreplicate
 ```
 
 On Linux, run the binary and try a backup on a disposable machine. Planned tests: [§12.2](#122-put-the-lock-and-the-family-map-under-test).
@@ -281,12 +286,13 @@ This repo imports Bubble Tea, Lip Gloss, and `golang.org/x/crypto` (Argon2). It 
 | 5 | Passphrase-derived key; fingerprint file; no key stored in JSON |
 | 6 | More distros; `ID_LIKE`; warning on Silverblue-style systems |
 
-What to build next is [§12](#12-future-advancements).
+What to build next is [§12](#12-future-advancements). The long-term plan, with every planned feature, is in [docs/vision/VISION.md](docs/vision/VISION.md).
 
 ### 11.2 Recent history
 
 | Merge | What landed |
 |-------|-------------|
+| PR #31 | CI: build, vet, tests, lint on changed code, govulncheck; Dependabot |
 | PR #30 | More distros; immutable-OS warning |
 | PR #29 | Passphrase lock; `integrity.hash` |
 | #28 / PR #27 | Crash fixes, logging, cleaner layout |
@@ -313,11 +319,11 @@ What can still be built **in this repository**.
 
 ### 12.3 Backup the GPG layout people actually use
 
-**Why now.** The scanner looks for old `pubring.gpg` names. Current GnuPG uses `pubring.kbx` (`internal/domain/constants.go`). `~/.config` is listed but not walked.
+**Why now.** The scanner matches old GnuPG names (`pubring.gpg`, `secring.gpg`) and any `*.key` file, so modern private keys in `private-keys-v1.d/` are picked up. Nothing matches the public keyring (`pubring.kbx`, or `public-keys.d/pubring.db` with keyboxd) (`internal/domain/constants.go`, `search.go`). `~/.config` is listed but not walked.
 
-**What would land.** Discover the keybox and `private-keys-v1.d`; a bounded walk of `~/.config`.
+**What would land.** Pick up the public keyring and trust settings; a bounded walk of `~/.config`.
 
-**Done when.** A default GnuPG 2.4 home actually produces encrypted key files in the archive.
+**Done when.** A default GnuPG 2.4 home restores with its public keys and trust, not just the private key files.
 
 ### 12.4 Hide the passphrase; restore the smaller archives
 
@@ -337,15 +343,15 @@ What can still be built **in this repository**.
 
 **Restore merge or replace?** Replace, after `y`.
 
-**Ubuntu packages on Arch?** Names are replayed as-is. Many will fail. See [§2.3](#23-map-to-a-family-not-a-clone).
+**Ubuntu packages on Arch?** The script still calls `apt-get`, the Ubuntu package manager, so every package line fails. See [§2.3](#23-map-to-a-family-not-a-clone).
 
 **Empty `~/.config` after restore?** It was never packed as a tree.
 
-**GPG missing?** The scanner still looks for legacy filenames. See [§12.3](#123-backup-the-gpg-layout-people-actually-use).
+**GPG public keys missing?** Private key files are picked up, but the modern public keyring isn’t. See [§12.3](#123-backup-the-gpg-layout-people-actually-use).
 
 **Is the encryption key in the tarball?** No. Only salt and settings. The key is rebuilt from your passphrase.
 
-**Contributing.** [github.com/mdgspace/sysreplicate](https://github.com/mdgspace/sysreplicate). No license file on `main`. Do not commit `dist/`.
+**Contributing.** [github.com/mdgspace/sysreplicate](https://github.com/mdgspace/sysreplicate). No license file on `main`. Do not commit `dist/`. Read [AGENTS.md](AGENTS.md) before opening a PR.
 
 ## 14. Glossary
 
