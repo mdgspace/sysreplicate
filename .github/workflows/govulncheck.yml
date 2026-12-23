@@ -1,0 +1,40 @@
+name: govulncheck
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Weekly, so new advisories for existing dependencies show up without a code change.
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A pull request's runs share a group, so a new push cancels the superseded run.
+  # Every other run gets its own group, so none is skipped.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Scan with the newest Go release. Scanning with the go.mod minimum would report
+      # standard library advisories that users avoid by building with a current Go.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      # Pinned for reproducible runs; the advisory database is always fetched fresh.
+      # Dependabot doesn't update this version; bump it by hand.
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
