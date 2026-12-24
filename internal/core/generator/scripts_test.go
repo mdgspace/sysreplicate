@@ -116,12 +116,9 @@ func TestGenerateInstallScriptAllSources(t *testing.T) {
 		"echo 'Installing Flatpak packages...'",
 		"sudo flatpak install --noninteractive flathub\torg.mozilla.firefox || true",
 	})
-	assertBlock(t, lines, "if ! command -v snap >/dev/null; then", []string{
-		"  echo 'snap not found, installing snapd...'",
-		"  sudo pacman -S --noconfirm snapd",
-		"sudo systemctl enable --now snapd.socket",
-		"fi",
-		"echo 'Installing Snap packages...'",
+	// The snapd bootstrap above this block is a known bug on Arch; see
+	// TestGenerateInstallScriptArchSnapdBootstrap.
+	assertBlock(t, lines, "echo 'Installing Snap packages...'", []string{
 		"sudo snap install core22 || true",
 		"sudo snap install spotify || true",
 	})
@@ -135,11 +132,21 @@ func TestGenerateInstallScriptOptionalManagersUseFamilyCommand(t *testing.T) {
 		"flatpak_packages": {"flathub\torg.gimp.GIMP"},
 		"snap_packages":    {"spotify"},
 	}, nil)
-	for _, want := range []string{"  sudo apt-get install -y flatpak", "  sudo apt-get install -y snapd"} {
-		if !slices.Contains(lines, want) {
-			t.Errorf("no %q line in script:\n%s", want, strings.Join(lines, "\n"))
-		}
-	}
+	assertBlock(t, lines, "if ! command -v flatpak >/dev/null; then", []string{
+		"  echo 'flatpak not found, installing flatpak...'",
+		"  sudo apt-get install -y flatpak",
+		"fi",
+		"echo 'Installing Flatpak packages...'",
+		"sudo flatpak install --noninteractive flathub\torg.gimp.GIMP || true",
+	})
+	assertBlock(t, lines, "if ! command -v snap >/dev/null; then", []string{
+		"  echo 'snap not found, installing snapd...'",
+		"  sudo apt-get install -y snapd",
+		"sudo systemctl enable --now snapd.socket",
+		"fi",
+		"echo 'Installing Snap packages...'",
+		"sudo snap install spotify || true",
+	})
 }
 
 func TestGenerateInstallScriptAutomation(t *testing.T) {
@@ -190,6 +197,17 @@ func TestGenerateInstallScriptSkipsEmptyOptionalLists(t *testing.T) {
 	for _, line := range lines {
 		if strings.Contains(line, "flatpak") || strings.Contains(line, "snap") {
 			t.Errorf("script mentions Flatpak or Snap without any of their packages: %q", line)
+		}
+	}
+}
+
+func TestGenerateInstallScriptArchSnapdBootstrap(t *testing.T) {
+	t.Skip(`known bug (AGENTS.md §5): The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are [""] rather than absent. On Arch, pacman -S snapd fails (snapd is not in the official repos), which stops the script; remove this skip in the PR that fixes it`)
+
+	lines := generate(t, "arch", map[string][]string{"snap_packages": {"spotify"}}, nil)
+	for _, line := range lines {
+		if strings.Contains(line, "pacman -S --noconfirm snapd") {
+			t.Errorf("script installs snapd from the official repos, where it doesn't exist: %q", line)
 		}
 	}
 }

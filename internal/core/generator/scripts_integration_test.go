@@ -31,10 +31,12 @@ func fakePackageTools(names ...string) map[string]string {
 
 // runScript generates an install script, runs it under bash with only fakes
 // on PATH and returns the commands the fakes logged and the script's exit error.
+// bash gets a minimal environment (PATH, FAKE_LOG and a temporary HOME), so
+// BASH_ENV, the real home and other host settings can't change what it runs.
 func runScript(t *testing.T, base string, packages map[string][]string, data *domain.AutomationData, fakes map[string]string) ([]string, error) {
 	t.Helper()
 	bash := testutil.LookPath(t, "bash")
-	testutil.FakePATH(t, fakes)
+	binDir := testutil.FakePATH(t, fakes)
 
 	dir := t.TempDir()
 	script := filepath.Join(dir, "install.sh")
@@ -45,7 +47,11 @@ func runScript(t *testing.T, base string, packages map[string][]string, data *do
 
 	cmd := exec.Command(bash, script) //nolint:gosec // runs a script this test generated, with only fake commands on PATH
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "FAKE_LOG="+logPath)
+	cmd.Env = []string{
+		"PATH=" + binDir,
+		"FAKE_LOG=" + logPath,
+		"HOME=" + t.TempDir(),
+	}
 	output, runErr := cmd.CombinedOutput()
 	t.Logf("script output:\n%s", output)
 
@@ -76,6 +82,11 @@ func TestIntegrationInstallScriptArch(t *testing.T) {
 		"flatpak_packages":  {"flathub\torg.mozilla.firefox"},
 		"snap_packages":     {"spotify"},
 	}
+	// If the host environment leaked into bash, this would log an extra line.
+	bashEnv := filepath.Join(t.TempDir(), "bash_env")
+	testutil.WriteFile(t, bashEnv, "printf 'BASH_ENV leaked\\n' >> \"$FAKE_LOG\"\n", 0o600)
+	t.Setenv("BASH_ENV", bashEnv)
+
 	logged, runErr := runScript(t, "arch", packages, nil, fakePackageTools("pacman", "yay", "flatpak", "snap", "systemctl"))
 	if runErr != nil {
 		t.Fatalf("install script failed: %v", runErr)
@@ -100,22 +111,45 @@ func TestIntegrationInstallScriptBootstrapsMissingManagers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	packages := map[string][]string{
-		"flatpak_packages": {"flathub\torg.gimp.GIMP"},
-		"snap_packages":    {"spotify"},
+	// Arch's snapd bootstrap is a known bug (see TestGenerateInstallScriptArchSnapdBootstrap),
+	// so snapd is checked on Debian.
+	tests := []struct {
+		name     string
+		base     string
+		packages map[string][]string
+		fakes    []string
+		want     []string
+	}{
+		{
+			name:     "flatpak on arch",
+			base:     "arch",
+			packages: map[string][]string{"flatpak_packages": {"flathub\torg.gimp.GIMP"}},
+			fakes:    []string{"pacman"},
+			want:     []string{"sudo pacman -S --noconfirm flatpak", "pacman -S --noconfirm flatpak"},
+		},
+		{
+			name:     "snapd on debian",
+			base:     "debian",
+			packages: map[string][]string{"snap_packages": {"spotify"}},
+			fakes:    []string{"apt-get", "systemctl"},
+			want: []string{
+				"sudo apt-get install -y snapd", "apt-get install -y snapd",
+				"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
+			},
+		},
 	}
-	logged, runErr := runScript(t, "arch", packages, nil, fakePackageTools("pacman", "systemctl"))
-	if runErr != nil {
-		t.Fatalf("install script failed: %v", runErr)
-	}
-	for _, want := range []string{
-		"pacman -S --noconfirm flatpak",
-		"pacman -S --noconfirm snapd",
-		"systemctl enable --now snapd.socket",
-	} {
-		if !slices.Contains(logged, want) {
-			t.Errorf("script didn't run %q; ran %q", want, logged)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logged, runErr := runScript(t, tt.base, tt.packages, nil, fakePackageTools(tt.fakes...))
+			if runErr != nil {
+				t.Fatalf("install script failed: %v", runErr)
+			}
+			// The manager itself is still a missing command afterwards, so its
+			// install line fails under `|| true`; the bootstrap must come first.
+			if !slices.Equal(logged[:min(len(tt.want), len(logged))], tt.want) {
+				t.Errorf("script ran %q, want it to start with %q", logged, tt.want)
+			}
+		})
 	}
 }
 

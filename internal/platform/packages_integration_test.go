@@ -87,7 +87,7 @@ func TestIntegrationFetchPackagesWithoutFlatpakOrSnap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip(`known bug (AGENTS.md §5): Flatpak and Snap lists are [""] rather than absent when the tool isn't installed; remove this skip in the PR that fixes it`)
+	t.Skip(`known bug (AGENTS.md §5): The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are [""] rather than absent; remove this skip in the PR that fixes it`)
 
 	testutil.FakePATH(t, map[string]string{"pacman": fakePacman}, pipelineTools...)
 
@@ -103,29 +103,44 @@ func TestIntegrationFetchPackagesWithoutFlatpakOrSnap(t *testing.T) {
 	}
 }
 
-func TestIntegrationFetchPackagesIgnoresStderr(t *testing.T) {
+func TestIntegrationFetchPackagesIgnoresErrorOutput(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip("known bug (AGENTS.md §5): FetchPackages uses CombinedOutput, so warnings and errors a fetch command prints to stderr become package names; remove this skip in the PR that fixes it")
+	t.Skip("known bug (AGENTS.md §5): FetchPackages records error output as package names: it uses CombinedOutput, and the sh -c pipelines have no pipefail, so with pacman missing the command still exits 0 and sh: 1: pacman: not found becomes a package; remove this skip in the PR that fixes it")
 
-	const noisyPacman = `#!/bin/sh
+	t.Run("warning on stderr", func(t *testing.T) {
+		const noisyPacman = `#!/bin/sh
 echo "warning: database file for 'extra' does not exist" >&2
 case "$1" in
   -Qen) printf 'base 3-2\n' ;;
   -Qem) ;;
+  *) echo "fake pacman: unexpected arguments: $*" >&2; exit 2 ;;
 esac
 `
-	testutil.FakePATH(t, map[string]string{"pacman": noisyPacman}, pipelineTools...)
+		testutil.FakePATH(t, map[string]string{"pacman": noisyPacman}, pipelineTools...)
 
-	got := FetchPackages("arch")
+		got := FetchPackages("arch")
 
-	if want := []string{"base"}; !reflect.DeepEqual(got["official_packages"], want) {
-		t.Errorf("official_packages = %q, want %q", got["official_packages"], want)
-	}
-	if pkgs := nonEmpty(got["yay_packages"]); len(pkgs) > 0 {
-		t.Errorf("yay_packages = %q, want no packages", pkgs)
-	}
+		if want := []string{"base"}; !reflect.DeepEqual(got["official_packages"], want) {
+			t.Errorf("official_packages = %q, want %q", got["official_packages"], want)
+		}
+		if pkgs := nonEmpty(got["yay_packages"]); len(pkgs) > 0 {
+			t.Errorf("yay_packages = %q, want no packages", pkgs)
+		}
+	})
+
+	t.Run("pacman missing", func(t *testing.T) {
+		testutil.FakePATH(t, nil, pipelineTools...)
+
+		got := FetchPackages("arch")
+
+		for _, key := range []string{"official_packages", "yay_packages"} {
+			if pkgs := nonEmpty(got[key]); len(pkgs) > 0 {
+				t.Errorf("%s = %q without pacman, want no packages", key, pkgs)
+			}
+		}
+	})
 }
 
 // nonEmpty drops empty names, so checks don't depend on how an empty list is stored.
@@ -139,6 +154,38 @@ func nonEmpty(pkgs []string) []string {
 	return names
 }
 
+// fakeCommand returns a fake that prints output when it gets exactly args
+// (joined by spaces) and exits 2 otherwise, so a changed fetch command fails
+// loudly instead of parsing output meant for other arguments.
+func fakeCommand(name, args, output string) string {
+	return "#!/bin/sh\n" +
+		"if [ \"$*\" != '" + args + "' ]; then\n" +
+		"  echo \"fake " + name + ": unexpected arguments: $*\" >&2; exit 2\n" +
+		"fi\n" +
+		"printf '%s' '" + output + "'\n"
+}
+
+// fakeDpkgQuery answers both dpkg-query calls in the current Debian command.
+const fakeDpkgQuery = `#!/bin/sh
+fail() { echo "fake dpkg-query: unexpected arguments: $*" >&2; exit 2; }
+[ "$1" = "-W" ] || fail "$@"
+case "$2" in
+  '-f=${Package}\n')
+    [ $# -eq 2 ] || fail "$@"
+    printf 'bash\ncurl\nlibc6\n' ;;
+  '-f=${Package}=${Version}\n')
+    shift 2
+    for pkg in "$@"; do
+      case "$pkg" in
+        bash) printf 'bash=5.2.21-2\n' ;;
+        curl) printf 'curl=8.5.0-2\n' ;;
+        *) fail "$pkg" ;;
+      esac
+    done ;;
+  *) fail "$@" ;;
+esac
+`
+
 func TestIntegrationFetchPackagesOtherFamilies(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
@@ -147,6 +194,10 @@ func TestIntegrationFetchPackagesOtherFamilies(t *testing.T) {
 	// /tmp/all.txt and /tmp/manual.txt outside the test's temporary folders.
 	t.Skip("known bug (AGENTS.md §5): Package fetch commands are wrong for every family except Arch (versions pinned, wrong columns, wrong ls); remove this skip in the PR that fixes it")
 
+	// The fakes answer only the arguments today's fetch commands pass and exit
+	// 2 on anything else. Rewrite them together with the commands in the
+	// PKG-01 fix (docs/vision/VISION.md). Gentoo is left out: its command reads
+	// the host's /var/db/pkg.
 	tests := []struct {
 		base  string
 		fakes map[string]string
@@ -155,34 +206,35 @@ func TestIntegrationFetchPackagesOtherFamilies(t *testing.T) {
 		{
 			base: "debian",
 			fakes: map[string]string{
-				"dpkg-query": "#!/bin/sh\nprintf 'bash\\ncurl\\nlibc6\\n'\n",
-				"apt-mark":   "#!/bin/sh\nprintf 'bash\\ncurl\\n'\n",
+				"dpkg-query": fakeDpkgQuery,
+				"apt-mark":   fakeCommand("apt-mark", "showmanual", "bash\ncurl\n"),
 			},
 			want: []string{"bash", "curl"},
 		},
 		{
 			base:  "rhel",
-			fakes: map[string]string{"rpm": "#!/bin/sh\nprintf 'bash-5.2.26-3.fc40.x86_64\\ncurl-8.6.0-7.fc40.x86_64\\n'\n"},
+			fakes: map[string]string{"rpm": fakeCommand("rpm", "-qa", "bash-5.2.26-3.fc40.x86_64\ncurl-8.6.0-7.fc40.x86_64\n")},
 			want:  []string{"bash", "curl"},
 		},
 		{
 			base:  "void",
-			fakes: map[string]string{"xbps-query": "#!/bin/sh\nprintf 'ii bash-5.2.21_1   GNU Bourne Again Shell\\nii curl-8.8.0_1   Client for URLs\\n'\n"},
+			fakes: map[string]string{"xbps-query": fakeCommand("xbps-query", "-l", "ii bash-5.2.21_1   GNU Bourne Again Shell\nii curl-8.8.0_1   Client for URLs\n")},
 			want:  []string{"bash", "curl"},
 		},
 		{
-			base:  "opensuse",
-			fakes: map[string]string{"zypper": "#!/bin/sh\nprintf 'Loading repository data...\\nReading installed packages...\\n\\nS  | Name | Summary   | Type\\n---+------+-----------+--------\\ni+ | bash | The shell | package\\ni  | curl | URLs      | package\\n'\n"},
-			want:  []string{"bash", "curl"},
+			base: "opensuse",
+			fakes: map[string]string{"zypper": fakeCommand("zypper", "search --installed-only",
+				"Loading repository data...\nReading installed packages...\n\nS  | Name | Summary   | Type\n---+------+-----------+--------\ni+ | bash | The shell | package\ni  | curl | URLs      | package\n")},
+			want: []string{"bash", "curl"},
 		},
 		{
 			base:  "alpine",
-			fakes: map[string]string{"apk": "#!/bin/sh\nprintf 'bash-5.2.26-r0\\ncurl-8.9.0-r0\\n'\n"},
+			fakes: map[string]string{"apk": fakeCommand("apk", "info -v", "bash-5.2.26-r0\ncurl-8.9.0-r0\n")},
 			want:  []string{"bash", "curl"},
 		},
 		{
 			base:  "nixos",
-			fakes: map[string]string{"nix-env": "#!/bin/sh\nprintf 'bash-interactive-5.2p26\\ncurl-8.7.1\\n'\n"},
+			fakes: map[string]string{"nix-env": fakeCommand("nix-env", "-q", "bash-interactive-5.2p26\ncurl-8.7.1\n")},
 			want:  []string{"bash-interactive", "curl"},
 		},
 	}

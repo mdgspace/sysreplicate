@@ -153,7 +153,7 @@ func sampleData() *domain.AutomationData {
 			{Path: "/var/spool/cron/crontabs/alice", Content: "0 * * * * echo hi\n", Type: "user"},
 		},
 		SystemCronjobs: []domain.Cronjob{
-			{Path: "/etc/crontab", Content: "17 * * * * root run-parts /etc/cron.hourly\n", Type: "system"},
+			{Path: "/etc/crontab", Content: "30 2 * * * root /usr/local/bin/backup-photos\n", Type: "system"},
 			{Path: "/etc/cron.d/backup", Content: "0 3 * * * root /usr/local/bin/backup\n", Type: "cron_d"},
 		},
 	}
@@ -224,7 +224,7 @@ func TestGenerateRestorationCommands(t *testing.T) {
 }
 
 func TestGenerateRestorationCommandsEnablesTimers(t *testing.T) {
-	t.Skip("known bug (AGENTS.md §5): timers are enabled by their name without the .timer suffix, so systemctl enables and starts the matching .service instead of the timer; remove this skip in the PR that fixes it")
+	t.Skip("known bug (AGENTS.md §5): Timers are enabled by their name without .timer, so systemctl enable --now cleanup starts cleanup.service and never enables the timer; remove this skip in the PR that fixes it")
 
 	cmds := GenerateRestorationCommands(sampleData())
 	enablesTimer := slices.ContainsFunc(cmds, func(cmd string) bool {
@@ -390,7 +390,7 @@ func TestDetectCronjobs(t *testing.T) {
 	userCron := "# m h dom mon dow command\n0 * * * * echo hi\n"
 	testutil.WriteFile(t, filepath.Join(crontabs, "alice"), userCron, 0o600)
 	testutil.WriteFile(t, filepath.Join(crontabs, "bob"), "0 0 * * * echo bob\n", 0o600)
-	systemCron := "SHELL=/bin/sh\n17 * * * * root run-parts /etc/cron.hourly\n"
+	systemCron := "SHELL=/bin/sh\n30 2 * * * root /usr/local/bin/backup-photos\n"
 	testutil.WriteFile(t, systemCrontab, systemCron, 0o644)
 	cronD := "0 3 * * * root /usr/local/bin/backup\n"
 	testutil.WriteFile(t, filepath.Join(cronDDir, "backup"), cronD, 0o644)
@@ -415,6 +415,44 @@ func TestDetectCronjobs(t *testing.T) {
 	}
 	if !slices.Equal(system, wantSystem) {
 		t.Errorf("system cronjobs = %+v, want %+v", system, wantSystem)
+	}
+}
+
+func TestDetectCronjobsCommentOnlyUserCrontab(t *testing.T) {
+	root := fakeTree(t)
+	// What `crontab -e` leaves behind when every job is deleted or disabled.
+	commentsOnly := "# Edit this file to introduce tasks to be run by cron.\n#\n# 0 5 * * 1 tar -zcf /var/backups/home.tgz /home/\n\n   \n"
+	testutil.WriteFile(t, filepath.Join(root, "var", "spool", "cron", "crontabs", "carol"), commentsOnly, 0o600)
+
+	user, _, err := (&AutomationManager{username: "carol"}).detectCronjobs()
+	if err != nil {
+		t.Fatalf("detectCronjobs: %v", err)
+	}
+	if len(user) != 0 {
+		t.Errorf("user cronjobs = %+v, want none for a crontab of only comments", user)
+	}
+}
+
+func TestDetectCronjobsTypesByFolder(t *testing.T) {
+	// Point the seams away from any path containing /etc/cron.d/, so the type
+	// must come from the configured folder, not from a fixed path.
+	root := fakeTree(t)
+	systemCrontab = filepath.Join(root, "system-crontab")
+	cronDDir = filepath.Join(root, "dropins")
+	job := "0 3 * * * root /usr/local/bin/backup\n"
+	testutil.WriteFile(t, systemCrontab, job, 0o644)
+	testutil.WriteFile(t, filepath.Join(cronDDir, "backup"), job, 0o644)
+
+	_, system, err := (&AutomationManager{username: "alice"}).detectCronjobs()
+	if err != nil {
+		t.Fatalf("detectCronjobs: %v", err)
+	}
+	want := []domain.Cronjob{
+		{Path: systemCrontab, Content: job, Type: "system"},
+		{Path: filepath.Join(cronDDir, "backup"), Content: job, Type: "cron_d"},
+	}
+	if !slices.Equal(system, want) {
+		t.Errorf("system cronjobs = %+v, want %+v", system, want)
 	}
 }
 

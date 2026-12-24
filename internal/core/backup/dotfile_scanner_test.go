@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mdgspace/sysreplicate/internal/domain"
@@ -46,6 +47,13 @@ func TestContainsNullByte(t *testing.T) {
 	}
 }
 
+// isInsideConfig reports whether a home-relative path is below ~/.config.
+// Backing those files up is a known bug's fix (see TestScanDotfilesWalksConfig),
+// so other tests ignore them instead of requiring them to be absent.
+func isInsideConfig(realPath string) bool {
+	return strings.HasPrefix(realPath, ".config/")
+}
+
 func TestScanDotfiles(t *testing.T) {
 	home := testutil.FakeHome(t)
 	testutil.WriteFile(t, filepath.Join(home, ".bashrc"), "export EDITOR=vim\n", 0o644)
@@ -59,6 +67,7 @@ func TestScanDotfiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanDotfiles: %v", err)
 	}
+	got = slices.DeleteFunc(got, func(f domain.Dotfile) bool { return isInsideConfig(f.RealPath) })
 
 	configInfo, err := os.Stat(filepath.Join(home, ".config"))
 	if err != nil {

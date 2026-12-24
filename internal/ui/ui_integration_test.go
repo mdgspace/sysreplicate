@@ -94,6 +94,22 @@ func TestIntegrationRunRestore(t *testing.T) {
 	}
 }
 
+func TestIntegrationRunRestoreBannerDate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	t.Skip("known bug (AGENTS.md §5): The restore banner's date layout is 2006-01-09, so the day always shows as 09; remove this skip in the PR that fixes it")
+
+	home := testutil.FakeHome(t)
+	testutil.WorkDir(t)
+	archive := craftUnifiedBackup(t, home) // made on 2026-12-23 at 10:30:00 UTC
+
+	stdout, _ := runWithIO(t, archive+"\ny\n"+testPassphrase+"\n", RunRestore)
+	if !strings.Contains(stdout, "Backup created on: 2026-12-23 10:30:00") {
+		t.Errorf("banner doesn't show the backup's date:\n%s", stdout)
+	}
+}
+
 func TestIntegrationRunRestoreCancelled(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
@@ -144,8 +160,10 @@ func TestIntegrationRunKeysBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Passphrase, confirmation, then no extra key folders.
-	stdout, _ := runWithIO(t, testPassphrase+"\n"+testPassphrase+"\n\n", RunKeysBackup)
+	// Passphrase and confirmation. RunKeysBackup's scanner buffers all of stdin,
+	// so GetCustomPaths, which reads stdin with a scanner of its own, sees end
+	// of input and adds no extra key folders.
+	stdout, _ := runWithIO(t, testPassphrase+"\n"+testPassphrase+"\n", RunKeysBackup)
 
 	if !strings.Contains(stdout, "Key backup completed successfully!") {
 		t.Errorf("keys backup didn't finish:\n%s", stdout)

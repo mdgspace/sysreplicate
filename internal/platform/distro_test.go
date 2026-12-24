@@ -214,6 +214,7 @@ func TestIsImmutableDistro(t *testing.T) {
 		{"ubuntu", false},
 		{"opensuse-tumbleweed", false},
 		{"lsb-release", false},
+		{"crlf", true}, // VARIANT_ID=silverblue with a CRLF line ending
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
