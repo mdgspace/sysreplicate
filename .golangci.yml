@@ -21,6 +21,6 @@ linters:
       require-explanation: true
       require-specific: true
 
-# No formatters here on purpose. In new-issues mode golangci-lint checks formatting
-# only on changed lines, and in testing it missed some of those too. CI runs gofmt on
-# whole changed files in its own step instead (see .github/workflows/ci.yml).
+# No formatters here on purpose. In new-issues mode golangci-lint would check
+# formatting only on changed lines, and in testing it missed some of those too. CI runs
+# gofmt over every tracked Go file in its own step instead (see .github/workflows/ci.yml).

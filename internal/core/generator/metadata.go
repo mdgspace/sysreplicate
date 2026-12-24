@@ -1,7 +1,8 @@
 package generator
-	
+
 import (
 	"encoding/json"
+
 	"github.com/mdgspace/sysreplicate/internal/domain"
 )
 

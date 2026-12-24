@@ -73,8 +73,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # On pull requests HEAD is a merge commit; HEAD^1 is the base it merges into.
-          fetch-depth: 2
 
       # golangci-lint cannot load packages built by a Go newer than the one it was
       # compiled with (v2.16.0: Go 1.27). Bump this together with `version` below.
@@ -82,26 +80,24 @@ jobs:
         with:
           go-version: "1.27.x"
 
-      # The tree is not gofmt-clean yet, so only the Go files a pull request changes
-      # are checked, as whole files: format each file you touch, leave the rest alone.
-      - name: Check gofmt on changed Go files
+      # Every tracked Go file must be gofmt-formatted. Run the same check locally with:
+      #   gofmt -l $(git ls-files '*.go')
+      # `shell: bash` adds -o pipefail, so a failing `git ls-files` fails the step
+      # instead of passing it.
+      - name: Check gofmt
         id: gofmt
-        if: github.event_name == 'pull_request'
+        shell: bash
         run: |
-          changed="$RUNNER_TEMP/changed-go-files"
-          git diff -z --name-only --diff-filter=ACMR HEAD^1 HEAD -- '*.go' > "$changed"
-          mapfile -d '' files < "$changed"
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "No Go files changed."
-            exit 0
+          if ! unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l --); then
+            echo "::error::gofmt could not check the files (see the error above); a syntax error is the usual cause."
+            exit 1
           fi
-          unformatted=$(gofmt -l -- "${files[@]}")
           if [ -n "$unformatted" ]; then
-            echo "::error::Changed Go files are not gofmt-formatted. Run gofmt -w on them."
+            echo "::error::These Go files are not gofmt-formatted. Run gofmt -w on them."
             echo "$unformatted"
             exit 1
           fi
-          echo "All ${#files[@]} changed Go files are formatted."
+          echo "All Go files are gofmt-formatted."
 
       # Also runs when only the gofmt step failed, so both kinds of problem show at once.
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0

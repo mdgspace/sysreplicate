@@ -45,7 +45,7 @@ var (
 
 	errorStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FF0000"))
-	
+
 	warningStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FFA500"))
 )

@@ -22,14 +22,14 @@ func Run() {
 
 	// Map of OS types to their respective actions. We only support Linux.
 	osActions := map[string]func(){
-        "linux": showMenu,
-        "darwin": func() {
-            tui.PrintError([]string{"MacOS is not supported"})
-        },
-        "windows": func() {
-            tui.PrintError([]string{"Windows is not supported"})
-        },
-    }
+		"linux": showMenu,
+		"darwin": func() {
+			tui.PrintError([]string{"MacOS is not supported"})
+		},
+		"windows": func() {
+			tui.PrintError([]string{"Windows is not supported"})
+		},
+	}
 
 	// Execute the action based on detected OS type
 	if action, exists := osActions[osType]; exists {

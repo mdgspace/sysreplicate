@@ -1,7 +1,8 @@
 package domain
-import(
-	"time"
+
+import (
 	"os"
+	"time"
 	// "github.com/mdgspace/sysreplicate/system/output"
 )
 
@@ -21,10 +22,10 @@ type KeyDerivationParams struct {
 }
 
 type BackupData struct {
-	Timestamp           time.Time                `json:"timestamp"`
-	SystemInfo          SystemInfo               `json:"system_info"`
-	EncryptedKeys       map[string]EncryptedKey  `json:"encrypted_keys"`
-	KeyDerivationParams *KeyDerivationParams     `json:"key_derivation_params,omitempty"`
+	Timestamp           time.Time               `json:"timestamp"`
+	SystemInfo          SystemInfo              `json:"system_info"`
+	EncryptedKeys       map[string]EncryptedKey `json:"encrypted_keys"`
+	KeyDerivationParams *KeyDerivationParams    `json:"key_derivation_params,omitempty"`
 }
 
 type EncryptedKey struct {

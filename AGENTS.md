@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-23, commit `f2a6a15` on `main`.
+> **Last verified against the code:** 2026-12-23, commit `7adf3cc` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -44,11 +44,11 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 | Lint, as CI does | `golangci-lint run --new-from-merge-base=origin/main` (golangci-lint v2.16.0, config in `.golangci.yml`) |
 | Vulnerability scan | `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...` |
 
-- Go version: `go.mod` declares `go 1.25.0` as the minimum. Go 1.25 no longer gets upstream fixes (only 1.26 and 1.27 do), so build releases with a current Go.
+- Go version: `go.mod` declares `go 1.26.0` as the minimum, because `golang.org/x/crypto`, `x/sys` and `x/text` require it. Only Go 1.26 and 1.27 get upstream fixes, so build releases with a current Go.
 - Generated files (tarballs, scripts, package JSON) go to `dist/` relative to the current directory. `dist/` is gitignored; never commit it. Build the binary into `dist/` too: a binary at the repo root is not ignored and can be committed by accident.
 - Restore writes outside `dist/`: dotfiles go into `$HOME`, and keys go to the absolute paths recorded at backup time.
 - Running a backup reads your real `~/.ssh` and `~/.gnupg`, and running a restore overwrites files in your home folder. Test risky changes in a VM or container, not on your own system.
-- The tree is not fully gofmt-clean today. Run `gofmt -w` on each Go file you change, and leave other files alone so diffs stay reviewable. CI checks exactly that.
+- Every Go file is gofmt-formatted, and CI fails if any tracked Go file isn't. Run `gofmt -w` on the files you change; `gofmt -l $(git ls-files '*.go')` lists anything CI would flag. Group imports the way `goimports` does: standard library first, then a blank line, then module imports.
 - CI fails if `go.mod` or `go.sum` is not tidy. Run `go mod tidy` after adding or removing imports.
 
 **CI** (`.github/`)
@@ -56,13 +56,13 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 | Workflow and job | Runs on | Checks |
 |---|---|---|
 | `workflows/ci.yml`, Test | Pull requests, pushes to `main` | `go mod tidy -diff`, `go mod verify`, build (amd64 and arm64), vet, `go test -race`. Runs twice: on the exact `go.mod` version and on the latest stable Go |
-| `workflows/ci.yml`, Lint | Pull requests, pushes to `main` | gofmt on the whole of each Go file a pull request changes; golangci-lint v2.16.0 (on Go 1.27.x) on changed lines only |
+| `workflows/ci.yml`, Lint | Pull requests, pushes to `main` | gofmt on every tracked Go file; golangci-lint v2.16.0 (on Go 1.27.x) on changed lines only |
 | `workflows/govulncheck.yml` | Pull requests, pushes to `main`, weekly, manual | govulncheck v1.11.0 with the latest stable Go |
 | `dependabot.yml` | Monthly, 7-day cooldown | One grouped PR for GitHub Actions, one for Go modules |
 
 Decisions in the CI setup that are deliberate, not gaps:
-- Lint and gofmt look only at what a change touches, because the existing code has 20 errcheck, 9 gosec, 2 unused and 1 staticcheck findings, and 15 files that aren't gofmt-clean. Widen them to the whole tree only after a dedicated cleanup commit makes it pass.
-- gofmt is a separate step, not a golangci-lint formatter. In new-issues mode golangci-lint checks formatting only on changed lines, and in testing it missed some of those. The step checks whole files, so renaming an unformatted file also asks for it to be formatted.
+- golangci-lint looks only at what a change touches, because the existing code has 20 errcheck, 9 gosec, 2 unused and 1 staticcheck findings. Widen it to the whole tree only after cleanup commits make it pass.
+- gofmt runs as its own step over every tracked Go file, not as a golangci-lint formatter: in new-issues mode golangci-lint would check formatting only on changed lines, and in testing it missed some of those.
 - The lint job pins Go to 1.27.x instead of `stable`, because golangci-lint can't load packages built by a newer Go than the one it was compiled with. Bump that Go version and the golangci-lint `version` together, by hand. Dependabot updates neither, nor the govulncheck version.
 - `ci.yml` can't be started by hand. A manual run has no diff, so lint would check the whole tree and fail on old problems. Use "Re-run jobs" instead.
 - govulncheck uses the latest Go instead of the `go.mod` minimum, which would report standard library advisories already fixed in newer releases. Advisories it lists as "not called" don't fail the job.
@@ -336,7 +336,7 @@ When you implement or change a feature that has an ID in `docs/vision/VISION.md`
 Copy this into the PR description and tick each item:
 
 ```markdown
-- [ ] CI is green: tidy check, build, vet, tests, gofmt on changed files, golangci-lint, govulncheck
+- [ ] CI is green: tidy check, build, vet, tests, gofmt, golangci-lint, govulncheck
 - [ ] Tests added or updated for the changed code
 - [ ] AGENTS.md updated, or still accurate (§6.1)
 - [ ] `docs/context/<feature>.md` added or updated from TEMPLATE.md, or the PR says why not (§6.3)

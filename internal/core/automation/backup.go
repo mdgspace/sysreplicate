@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"fmt"
 	"path/filepath"
+
 	"github.com/mdgspace/sysreplicate/internal/domain"
 )
 
@@ -48,20 +49,20 @@ func (am *AutomationManager) addFileToTarball(originalPath, content, tarballPref
 	if _, err := tarWriter.Write([]byte(content)); err != nil {
 		return fmt.Errorf("failed to write content for %s: %w", tarballPath, err)
 	}
-	
+
 	return nil
 }
 
 func (am *AutomationManager) ValidateAutomationData(data *domain.AutomationData) error {
 	unitNames := make(map[string]bool)
-	
+
 	for _, service := range data.SystemDServices {
 		if unitNames[service.Name] {
 			return fmt.Errorf("duplicate SystemD unit name: %s", service.Name)
 		}
 		unitNames[service.Name] = true
 	}
-	
+
 	for _, timer := range data.SystemDTimers {
 		if unitNames[timer.Name] {
 			return fmt.Errorf("duplicate SystemD unit name: %s", timer.Name)
@@ -73,12 +74,12 @@ func (am *AutomationManager) ValidateAutomationData(data *domain.AutomationData)
 			return fmt.Errorf("invalid unit type for service %s: %s", service.Name, service.UnitType)
 		}
 	}
-	
+
 	for _, timer := range data.SystemDTimers {
 		if timer.UnitType != "timer" {
 			return fmt.Errorf("invalid unit type for timer %s: %s", timer.Name, timer.UnitType)
 		}
 	}
-	
+
 	return nil
 }
