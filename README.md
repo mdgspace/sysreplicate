@@ -15,7 +15,7 @@ Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Wind
 - Restore puts keys and config files back, then **writes a shell script** for packages. It does not install packages for you.
 - Linux flavours are grouped into **9 families** (Debian-like, Arch-like, and so on) so Ubuntu and Mint both use `apt`.
 - Generated files go to `dist/` in the folder you run it from (gitignored in this repo). Restore overwrites files in your home folder after a single `y`.
-- **28** Go source files and **16** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
+- **28** Go source files and **17** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
 
 ## Table of contents
 
@@ -205,7 +205,7 @@ AGENTS.md                    # architecture and rules for contributors and AI ag
 .github/                     # CI workflows + Dependabot
 ```
 
-28 Go source files and 16 test files. No Docker or LICENSE on `main`.
+28 Go source files and 17 test files. No Docker or LICENSE on `main`.
 
 ## 7. Interfaces
 
@@ -296,6 +296,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #34 | Every Go file gofmt-formatted; CI checks formatting on every Go file |
 | PR #33 | `AGENTS.md`, the long-term vision doc and the feature context template |
 | PR #32 | Dependency updates (Bubble Tea, Lip Gloss, `golang.org/x/crypto`); Go 1.26 minimum |
 | PR #31 | CI: build, vet, tests, lint on changed code, govulncheck; Dependabot |

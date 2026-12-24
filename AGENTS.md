@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-23, commit `7adf3cc` on `main`.
+> **Last verified against the code:** 2026-12-24, commit `209ac7c` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -55,7 +55,7 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 
 | Workflow and job | Runs on | Checks |
 |---|---|---|
-| `workflows/ci.yml`, Test | Pull requests, pushes to `main` | `go mod tidy -diff`, `go mod verify`, build (amd64 and arm64), vet, `go test -race`. Runs twice: on the exact `go.mod` version and on the latest stable Go |
+| `workflows/ci.yml`, Test | Pull requests, pushes to `main` | `go mod tidy -diff`, `go mod verify`, build (amd64 and arm64), vet, then unit tests (`-short`) and integration tests (`-run '^TestIntegration'`) as separate steps, both with `-race -shuffle=on`. Runs twice: on the exact `go.mod` version and on the latest stable Go |
 | `workflows/ci.yml`, Lint | Pull requests, pushes to `main` | gofmt on every tracked Go file; golangci-lint v2.16.0 (on Go 1.27.x) on changed lines only |
 | `workflows/govulncheck.yml` | Pull requests, pushes to `main`, weekly, manual | govulncheck v1.11.0 with the latest stable Go |
 | `dependabot.yml` | Monthly, 7-day cooldown | One grouped PR for GitHub Actions, one for Go modules |
@@ -320,8 +320,8 @@ When you implement or change a feature that has an ID in `docs/vision/VISION.md`
 
 When you work on a feature or a fix and tests are relevant, write them **in the same PR**. A PR that changes behaviour without a test that would catch it breaking is not finished. Docs-only and formatting-only changes don't need tests.
 
-- **Unit tests** cover one package's logic. Make them table-driven where it fits, and keep fixtures (recorded command output, os-release files) in a `testdata/` folder next to the package.
-- **Integration tests** cover a flow across packages, such as backup then restore. Name them `TestIntegration...`, put them in `*_integration_test.go` files, and start them with `if testing.Short() { t.Skip("integration test") }`. CI runs unit tests (`-short`) and integration tests (`-run Integration`) as separate steps, both with `-race` and `-shuffle=on`.
+- **Unit tests** cover one package's logic. Make them table-driven where it fits. Keep larger fixtures, such as os-release files or long recorded command output, in a `testdata/` folder next to the package; a few lines of fake output can stay inline in the test.
+- **Integration tests** cover a flow across packages, such as backup then restore. Name them `TestIntegration...`, put them in `*_integration_test.go` files, and start them with `if testing.Short() { t.Skip("integration test") }`. CI runs unit tests (`-short`) and integration tests (`-run '^TestIntegration'`) as separate steps, both with `-race` and `-shuffle=on`.
 - **Stay hermetic.** Never read the real `~/.ssh`, `~/.gnupg` or home folder, never write outside temporary folders, and use no network or `sudo`. `internal/testutil` provides `FakeHome`, `WorkDir` (generated files go to `dist/` in the current folder) and `FakePATH` (fake commands plus links to only the real tools you name, so host tools can't leak in).
 - **Seams.** Code that reads the host goes through an unexported package variable that tests can replace: `osReleaseFiles` (platform), `systemdDir` and the cron paths (automation), `detectDistro` and `runAutomationBackup` (backup), and `showOptions` (ui). Production code never reassigns them. Use the same pattern for new host access, and restore the old value with `t.Cleanup`.
 - **Known bugs** get a test for the *correct* behaviour that starts with `t.Skip("known bug (AGENTS.md §5): <row>; remove this skip in the PR that fixes it")`. Never assert buggy behaviour as correct. When you fix a bug, remove its skip and its §5 row in the same PR.
