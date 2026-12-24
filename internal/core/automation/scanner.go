@@ -134,7 +134,7 @@ func (am *AutomationManager) detectCronjobs() ([]domain.Cronjob, []domain.Cronjo
 
 			if len(filteredLines) > 0 {
 				cronType := "system"
-				if strings.Contains(cronPath, "/etc/cron.d/") {
+				if strings.HasPrefix(cronPath, cronDDir+"/") {
 					cronType = "cron_d"
 				}
 
