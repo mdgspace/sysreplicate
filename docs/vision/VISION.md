@@ -300,7 +300,7 @@ This is where SysReplicate should be better than anything else.
 | RST-11 | Journal and resume | Every action recorded; an interrupted restore carries on | 2 | ⬜ |
 | RST-12 | Undo | `undo` reverses a restore using the journal and the kept copies | 3 | ⬜ |
 | RST-13 | Selective restore | Restore only some sections or items, at any time later | 2 | ⬜ |
-| RST-14 | Path safety | Refuse archive paths outside the home folder or the system paths the plan allows; never follow symlinks out of bounds | 1 | ⬜ |
+| RST-14 | Path safety | Refuse archive paths outside the home folder or the system paths the plan allows; never follow symlinks out of bounds | 1 | 🟡 dotfile entries outside the home folder are refused and link entries skipped; existing symlinks in the home folder are still followed, and key paths from the archive aren't checked yet |
 
 ### 5.14 Verify and follow-up (VER)
 
@@ -507,8 +507,6 @@ Small, independent fixes. No design decisions needed.
 | Stop storing file contents inside the JSON; make shell history and `.npmrc` opt-in | CFG-07 | `internal/core/backup/unified_backup.go` |
 | Handle a missing `yay` on plain Arch (build it from the AUR or skip with a message) | PKG-02 | `internal/core/generator/scripts.go` |
 | Stop the generated script from aborting on the first unguarded failure under `set -e` | — | `internal/core/generator/scripts.go`, `internal/core/automation/restore.go` |
-| Check the passphrase before touching any file, and report real counts | — | `internal/core/backup/restore.go` |
-| Reject `..` and absolute paths in archive entries | — | `internal/core/backup/restore.go` |
 | Create `dist/` for keys-only backups; don't print an error when the user quits; fix the restore banner's date format | — | `internal/ui/`, `internal/core/backup/` |
 | Leave Flatpak and snapd out of the install script when the old system didn't use them | — | `internal/platform/packages.go`, `internal/core/generator/scripts.go` |
 | Skip masked units (symlinks to `/dev/null`) when collecting custom units | ETC-01 | `internal/core/automation/automation.go` |

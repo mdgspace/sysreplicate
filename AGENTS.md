@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-24, commit `258b5e3` on `main`.
+> **Last verified against the code:** 2026-12-24, commit `7f4f6d9` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -120,7 +120,7 @@ The table describes the intended layering. Two places in today's code break it; 
 | `internal/tui` | `model.go`, `tea.go` | Bubble Tea `model` and `PublicOptions(list) (int, error)`, which returns the chosen item (1-based; 6 means the user quit) |
 | | `components.go`, `styles.go` | `PrintTitle`, `PrintText`, `PrintError` and render helpers |
 | `internal/core/backup` | `unified_backup.go` | `UnifiedBackupData` (the archive's JSON) and `UnifiedBackupManager.CreateUnifiedBackup`: detect distro, list packages, encrypt keys, scan dotfiles, detect automation, write the tarball |
-| | `restore.go` | `RestoreManager.RestoreFromBackup`: read and hash-check the JSON, decrypt keys to their original paths, extract `dotfiles/` into `$HOME`, generate the install script |
+| | `restore.go` | `RestoreManager.RestoreFromBackup`: read and hash-check the JSON, `checkEntry` (rejects dotfile entries outside `$HOME`), `decryptKeys` (all keys in memory, before any file is written), `writeKeys` (new folders 0700, each key gets its recorded mode), extract regular files under `dotfiles/` into `$HOME`, generate the install script, print real counts |
 | | `encrypt.go` | `DeriveKey` (Argon2id), `NewKeyDerivationParams`, `EncryptFile` (AES-256-GCM), `HashPayload`, `VerifyHash` |
 | | `key.go` | `BackupManager.CreateBackup` (keys-only backup), `processCustomPaths`, `GetCustomPaths` (prompts for extra key paths) |
 | | `search.go` | `searchStandardLocations`, `discoverKeyFiles`, `isKeyFile` (matches by file name patterns) |
@@ -151,7 +151,7 @@ The table describes the intended layering. Two places in today's code break it; 
 
 **Menu 2, restore** (`ui.RunRestore`)
 1. Prompt for the tarball path, a `y` confirmation and the passphrase.
-2. `RestoreFromBackup`: `extractBackupData` (checks `integrity.hash` if present) → `restoreKeys` → `restoreDotfiles` → `generateInstallScript`.
+2. `RestoreFromBackup`: `extractBackupData` (checks `integrity.hash` if present, and refuses the archive if a dotfile entry points outside `$HOME`) → `decryptKeys` (when the backup holds keys, a wrong passphrase or a damaged key stops here, before any file is written; archives from before the passphrase lock skip their keys with a warning) → `writeKeys` → `restoreDotfiles` → `generateInstallScript`.
 3. Output: keys written to their recorded absolute paths, dotfiles written into `$HOME`, and `dist/restored_packages_install.sh`, which the user runs.
 
 **Menu 3, packages only** (`ui.RunPackageReplication`): `DetectDistro` → `FetchPackages` → `dist/sys-info/package.json` and `dist/setup.sh`.
@@ -213,8 +213,8 @@ VISION.md Phase 1 replaces this with one `PackageManager` implementation per fam
 - The automation package logs through `util.Logger` (`automation.Log`) to stderr.
 - Most core errors are wrapped with context (`fmt.Errorf("...: %w", err)`). The generator package mostly returns bare errors.
 - Every archive is written through `generator.WriteTarGz`, which reports errors from closing the tar, gzip and file writers and deletes a half-written archive. `GenerateInstallScript` deletes a half-written script the same way.
-- Per-item failures (one key, one dotfile) are printed as warnings and skipped rather than aborting the run.
-- Go map iteration order is random. `GenerateInstallScript` loops over the packages map, so the order of script sections (official, yay, Flatpak, Snap) changes between runs; `restoreKeys` also loops over a map. Sort keys before asserting on output in tests.
+- Per-item failures (one key, one dotfile) are printed as warnings and skipped rather than aborting the run. Restore counts its warnings and ends with "finished with N warning(s)" instead of "completed successfully" when there were any.
+- Go map iteration order is random. `GenerateInstallScript` loops over the packages map, so the order of script sections (official, yay, Flatpak, Snap) changes between runs. Sort keys before asserting on output in tests.
 
 ## 5. Intentional behaviour vs known bugs
 
@@ -245,9 +245,7 @@ These are real defects, not design choices. Fixes are planned in [VISION Phase 0
 | The yay bootstrap runs `pacman -S yay`, but yay is only in the AUR, so it fails on plain Arch | `internal/core/generator/scripts.go` |
 | User crontabs are read only from Debian's `/var/spool/cron/crontabs/$USER`, which normally needs root; all of `/etc/crontab` and `/etc/cron.d` is captured, including package-provided files | `internal/domain/constants.go`, `internal/core/automation/scanner.go` |
 | The GPG public keyring (`pubring.kbx`, `public-keys.d/pubring.db`) is not matched | `internal/domain/constants.go`, `search.go` |
-| A wrong passphrase still overwrites dotfiles and prints "completed successfully"; "Keys restored" shows the number of keys in the archive, not the number restored, and "Dotfiles restored" counts every scanned entry, including `~/.config` and binary files | `internal/core/backup/restore.go` |
 | Keys are restored to the old machine's absolute paths (such as `/home/olduser/.ssh/...`), while dotfiles go to the new `$HOME`; a different username breaks key restore | `internal/core/backup/restore.go` |
-| Tar entries under `dotfiles/` are not checked for `..`, so a crafted archive can write outside `$HOME`; the unkeyed hash doesn't prevent this | `internal/core/backup/restore.go` |
 | The passphrase is echoed while typing | `internal/ui/backup_integration.go` |
 | `.npmrc` and shell history are stored in plain text, twice | `internal/domain/constants.go`, `unified_backup.go` |
 | Masked units (symlinks to `/dev/null` in `/etc/systemd/system`) are captured as empty custom units, so restore would write an empty unit file instead of masking the unit | `internal/core/automation/automation.go`, `internal/core/automation/restore.go` |
