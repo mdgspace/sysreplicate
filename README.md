@@ -62,7 +62,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Constraint.** An archive full of SSH private keys cannot also contain the lock’s combination in plain text. An older version did that (a random key stored in JSON). Anyone with the tarball could open it.
 
-**How it works.** You type a passphrase. The program turns that into an encryption key using **Argon2id** — a slow, memory-hungry function so guessing passwords is expensive. Only a random salt and the cost settings are stored. Restore types the same passphrase and rebuilds the same key. Code: `internal/core/backup/encrypt.go`.
+**How it works.** You type a passphrase. The program turns that into an encryption key using **Argon2id** — a slow, memory-hungry function so guessing passwords is expensive. Only a random salt and the cost settings are stored. Restore types the same passphrase and rebuilds the same key. When the backup holds keys, restore decrypts all of them before writing any file, so a wrong passphrase stops the restore with nothing changed. Code: `internal/core/backup/encrypt.go`.
 
 **Analogy.** A hotel safe: the combination stays in your head. The safe only records which lock model it is.
 
@@ -74,7 +74,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Constraint.** Keys must stay secret *and* untampered. Package lists and shell configs are left readable so you can `tar` them and look. The JSON packing list still needs a cheap “did this file get corrupted?” check.
 
-**How it works.** Key files are encrypted with **AES-GCM** (encrypt plus a tamper tag in one step). The packing list gets a **SHA-256** fingerprint saved as `integrity.hash`. Restore refuses a mismatch. The fingerprint covers the JSON only, not every file in the tarball. Code: `encrypt.go`, `unified_backup.go`, `restore.go`.
+**How it works.** Key files are encrypted with **AES-GCM** (encrypt plus a tamper tag in one step). The packing list gets a **SHA-256** fingerprint saved as `integrity.hash`. Restore refuses a mismatch, and refuses any archive with a dotfile entry that points outside your home folder. The fingerprint covers the JSON only, not every file in the tarball. Code: `encrypt.go`, `unified_backup.go`, `restore.go`.
 
 **Analogy.** A locked cash envelope plus a barcode on the packing list. The barcode catches a smudge in transit. It does not stop someone who reprints both the list and the barcode.
 
@@ -296,6 +296,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #36 | golangci-lint on every Go file; archives and install scripts report write errors |
 | PR #35 | Unit and integration tests, run in CI as separate steps |
 | PR #34 | Every Go file gofmt-formatted; CI checks formatting on every Go file |
 | PR #33 | `AGENTS.md`, the long-term vision doc and the feature context template |
@@ -339,7 +340,7 @@ What can still be built **in this repository**.
 
 **Windows binary against WSL files?** No. Run it inside Linux.
 
-**Forgot the passphrase?** Keys are gone. Configs and package lists in a full archive are still readable with `tar`.
+**Forgot the passphrase?** Keys are gone, and menu 2 won't restore a backup that holds keys. Configs and package lists in a full archive are still readable with `tar` (dotfiles are under `dotfiles/`).
 
 **Restore merge or replace?** Replace, after `y`.
 

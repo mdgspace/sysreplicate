@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mdgspace/sysreplicate/internal/core/generator"
@@ -20,13 +21,20 @@ import (
 
 type RestoreManager struct {
 	backupData *UnifiedBackupData
+	warnings   int
+}
+
+type decryptedKey struct {
+	path string
+	mode os.FileMode
+	data []byte
 }
 
 func NewRestoreManager() *RestoreManager {
 	return &RestoreManager{}
 }
 
-// restoring the complete system from a unified backup
+// RestoreFromBackup checks the archive, and the passphrase when the backup holds keys, before it writes anything.
 func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase string) error {
 	fmt.Printf("Starting system restore from: %s\n", tarballPath)
 
@@ -42,33 +50,35 @@ func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase strin
 		rm.backupData.Distro)
 
 	fmt.Println("Restoring SSH/GPG keys...")
-	err = rm.restoreKeys(passphrase)
+	keys, err := rm.decryptKeys(passphrase)
 	if err != nil {
-		fmt.Printf("Warning: Key restoration failed: %v\n", err)
+		return err
 	}
+	keysRestored := rm.writeKeys(keys)
 	fmt.Println()
 
-	// 2. Restore dotfiles
 	fmt.Println("Restoring dotfiles...")
-	err = rm.restoreDotfiles(tarballPath)
+	dotfilesRestored, err := rm.restoreDotfiles(tarballPath)
 	if err != nil {
-		fmt.Printf("Warning: Dotfile restoration failed: %v\n", err)
+		rm.warnf("Dotfile restoration failed: %v", err)
 	}
 	fmt.Println()
 
-	// 3. Generate package installation script
 	fmt.Println("Generating package installation script...")
-	err = rm.generateInstallScript()
-	if err != nil {
-		fmt.Printf("Warning: Package script generation failed: %v\n", err)
+	if err := rm.generateInstallScript(); err != nil {
+		rm.warnf("Package script generation failed: %v", err)
 	}
 	fmt.Println()
 
-	fmt.Println("System restore completed successfully!")
+	if rm.warnings > 0 {
+		fmt.Printf("System restore finished with %d warning(s); see the messages above.\n", rm.warnings)
+	} else {
+		fmt.Println("System restore completed successfully!")
+	}
 	fmt.Println()
 	fmt.Printf("Restore Summary:\n")
-	fmt.Printf("  Keys restored: %d\n", len(rm.backupData.EncryptedKeys))
-	fmt.Printf("  Dotfiles restored: %d\n", len(rm.backupData.Dotfiles))
+	fmt.Printf("  Keys restored: %d of %d\n", keysRestored, len(rm.backupData.EncryptedKeys))
+	fmt.Printf("  Dotfiles restored: %d\n", dotfilesRestored)
 	fmt.Printf("  Package categories: %d\n", len(rm.backupData.Packages))
 
 	if rm.backupData.Automation != nil {
@@ -89,7 +99,12 @@ func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase strin
 	return nil
 }
 
-// extractBackupData extracts and parses the main backup JSON from tarball
+func (rm *RestoreManager) warnf(format string, args ...any) {
+	rm.warnings++
+	fmt.Printf("Warning: "+format+"\n", args...)
+}
+
+// extractBackupData parses the backup JSON and rejects the archive if any entry is unsafe.
 func (rm *RestoreManager) extractBackupData(tarballPath string) error {
 	file, err := os.Open(tarballPath)
 	if err != nil {
@@ -112,11 +127,14 @@ func (rm *RestoreManager) extractBackupData(tarballPath string) error {
 
 	for {
 		header, err := tarReader.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			return fmt.Errorf("failed to read tar entry: %w", err)
+		}
+		if err := checkEntry(header); err != nil {
+			return err
 		}
 
 		switch header.Name {
@@ -151,132 +169,154 @@ func (rm *RestoreManager) extractBackupData(tarballPath string) error {
 	return nil
 }
 
-// decryptiug and restoring SSH/GPG keys to their original locations
-func (rm *RestoreManager) restoreKeys(passphrase string) error {
-	if rm.backupData.KeyDerivationParams == nil {
-		return fmt.Errorf("no key derivation parameters found in backup")
-	}
-	derivedKey := DeriveKey(passphrase, rm.backupData.KeyDerivationParams)
-	config := &EncryptionConfig{
-		Key: derivedKey,
-	}
-
-	restoredCount := 0
-	for keyID, encKey := range rm.backupData.EncryptedKeys {
-		fmt.Printf("Restoring key: %s -> %s\n", keyID, encKey.OriginalPath)
-
-		// Decrypt the key data
-		decryptedData, err := rm.decryptData(encKey.EncryptedData, config)
-		if err != nil {
-			fmt.Printf("Warning: Failed to decrypt key %s: %v\n", keyID, err)
-			continue
-		}
-
-		//// Ensure directory exists
-		dir := filepath.Dir(encKey.OriginalPath)
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			fmt.Printf("Warning: Failed to create directory %s: %v\n", dir, err)
-			continue
-		}
-
-		// Write decrypted data to original location
-		err = os.WriteFile(encKey.OriginalPath, decryptedData, os.FileMode(encKey.Permissions))
-		if err != nil {
-			fmt.Printf("Warning: Failed to write key to %s: %v\n", encKey.OriginalPath, err)
-			continue
-		}
-
-		restoredCount++
-	}
-
-	if restoredCount > 0 {
-		fmt.Printf("Successfully restored %d keys\n", restoredCount)
-	} else {
-		fmt.Println("No keys were restored")
+// checkEntry rejects a dotfile entry that would be written outside $HOME.
+func checkEntry(header *tar.Header) error {
+	relativePath, isDotfile := strings.CutPrefix(header.Name, "dotfiles/")
+	if isDotfile && header.Typeflag == tar.TypeReg && !filepath.IsLocal(relativePath) {
+		return fmt.Errorf("unsafe archive entry %q: it points outside your home folder", header.Name)
 	}
 	return nil
 }
 
-// extract from tarbell
-func (rm *RestoreManager) restoreDotfiles(tarballPath string) error {
+// decryptKeys decrypts every key in memory, so a wrong passphrase stops the restore early.
+func (rm *RestoreManager) decryptKeys(passphrase string) ([]decryptedKey, error) {
+	encryptedKeys := rm.backupData.EncryptedKeys
+	if len(encryptedKeys) == 0 {
+		return nil, nil
+	}
+	if rm.backupData.KeyDerivationParams == nil {
+		rm.warnf("This backup was made by an older version, so its %d key(s) can't be decrypted; skipping them", len(encryptedKeys))
+		return nil, nil
+	}
+
+	params := rm.backupData.KeyDerivationParams
+	if params.TimeCost == 0 || params.Threads == 0 {
+		return nil, fmt.Errorf("damaged backup: invalid key derivation settings")
+	}
+
+	config := &EncryptionConfig{Key: DeriveKey(passphrase, params)}
+	keys := make([]decryptedKey, 0, len(encryptedKeys))
+	for _, encKey := range encryptedKeys {
+		data, err := rm.decryptData(encKey.EncryptedData, config)
+		if err != nil {
+			return nil, fmt.Errorf("wrong passphrase or damaged backup: could not decrypt %s: %w", encKey.OriginalPath, err)
+		}
+		keys = append(keys, decryptedKey{
+			path: encKey.OriginalPath,
+			mode: os.FileMode(encKey.Permissions).Perm(),
+			data: data,
+		})
+	}
+	slices.SortFunc(keys, func(a, b decryptedKey) int { return strings.Compare(a.path, b.path) })
+	return keys, nil
+}
+
+// writeKeys writes decrypted keys to their original paths and returns how many were written.
+func (rm *RestoreManager) writeKeys(keys []decryptedKey) int {
+	restored := 0
+	for _, key := range keys {
+		fmt.Printf("Restoring key: %s\n", key.path)
+
+		dir := filepath.Dir(key.path)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			rm.warnf("Failed to create directory %s: %v", dir, err)
+			continue
+		}
+		if err := os.WriteFile(key.path, key.data, key.mode); err != nil {
+			rm.warnf("Failed to write key to %s: %v", key.path, err)
+			continue
+		}
+		if err := os.Chmod(key.path, key.mode); err != nil {
+			rm.warnf("Failed to set permissions for %s: %v", key.path, err)
+		}
+		restored++
+	}
+
+	if restored > 0 {
+		fmt.Printf("Successfully restored %d keys\n", restored)
+	} else {
+		fmt.Println("No keys were restored")
+	}
+	return restored
+}
+
+// restoreDotfiles writes the archive's dotfiles into $HOME and returns how many were written.
+func (rm *RestoreManager) restoreDotfiles(tarballPath string) (int, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return 0, fmt.Errorf("failed to find the home folder: %w", err)
+	}
+
 	file, err := os.Open(tarballPath)
 	if err != nil {
-		return fmt.Errorf("failed to open tarball: %w", err)
+		return 0, fmt.Errorf("failed to open tarball: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 
 	gzipReader, err := gzip.NewReader(file)
 	if err != nil {
-		return fmt.Errorf("failed to create gzip reader: %w", err)
+		return 0, fmt.Errorf("failed to create gzip reader: %w", err)
 	}
 	defer func() { _ = gzipReader.Close() }()
 
 	tarReader := tar.NewReader(gzipReader)
-
-	homeDir, _ := os.UserHomeDir()
-	restoredCount := 0
+	restored := 0
 
 	for {
 		header, err := tarReader.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("failed to read tar entry: %w", err)
+			return restored, fmt.Errorf("failed to read tar entry: %w", err)
+		}
+		if err := checkEntry(header); err != nil {
+			return restored, err
 		}
 
-		// Process dotfiles
-		if strings.HasPrefix(header.Name, "dotfiles/") {
-			relativePath := strings.TrimPrefix(header.Name, "dotfiles/")
-			targetPath := filepath.Join(homeDir, relativePath)
-
-			fmt.Printf("Restoring dotfile: %s -> %s\n", header.Name, targetPath)
-
-			// Ensure directory exists
-			dir := filepath.Dir(targetPath)
-			if err := os.MkdirAll(dir, 0750); err != nil {
-				fmt.Printf("Warning: Failed to create directory %s: %v\n", dir, err)
-				continue
-			}
-
-			// creates thje target file and copies content to it
-			targetFile, err := os.Create(targetPath)
-			if err != nil {
-				fmt.Printf("Warning: Failed to create file %s: %v\n", targetPath, err)
-				continue
-			}
-			_, copyErr := io.CopyN(targetFile, tarReader, header.Size)
-			closeErr := targetFile.Close()
-			err = errors.Join(copyErr, closeErr)
-
-			if err != nil {
-				fmt.Printf("Warning: Failed to copy dotfile content: %v\n", err)
-				continue
-			}
-
-			// Set permissions
-			err = os.Chmod(targetPath, header.FileInfo().Mode())
-			if err != nil {
-				fmt.Printf("Warning: Failed to set permissions for %s: %v\n", targetPath, err)
-			}
-
-			restoredCount++
+		relativePath, isDotfile := strings.CutPrefix(header.Name, "dotfiles/")
+		if !isDotfile || header.Typeflag != tar.TypeReg {
+			continue
 		}
+		targetPath := filepath.Join(homeDir, relativePath)
+		fmt.Printf("Restoring dotfile: %s -> %s\n", header.Name, targetPath)
+
+		dir := filepath.Dir(targetPath)
+		if err := os.MkdirAll(dir, 0750); err != nil {
+			rm.warnf("Failed to create directory %s: %v", dir, err)
+			continue
+		}
+
+		targetFile, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+		if err != nil {
+			rm.warnf("Failed to create file %s: %v", targetPath, err)
+			continue
+		}
+		_, copyErr := io.CopyN(targetFile, tarReader, header.Size)
+		closeErr := targetFile.Close()
+		if err := errors.Join(copyErr, closeErr); err != nil {
+			rm.warnf("Failed to copy dotfile content to %s: %v", targetPath, err)
+			continue
+		}
+
+		if err := os.Chmod(targetPath, header.FileInfo().Mode().Perm()); err != nil {
+			rm.warnf("Failed to set permissions for %s: %v", targetPath, err)
+		}
+		restored++
 	}
 
-	if restoredCount > 0 {
-		fmt.Printf("Successfully restored %d dotfiles\n", restoredCount)
+	if restored > 0 {
+		fmt.Printf("Successfully restored %d dotfiles\n", restored)
 	} else {
 		fmt.Println("No dotfiles were restored")
 	}
-	return nil
+	return restored, nil
 }
 
 // generateInstallScript creates a script to reinstall packages
 func (rm *RestoreManager) generateInstallScript() error {
 	scriptPath := domain.RestoreScriptPath
 
-	// dir check
 	if err := os.MkdirAll(filepath.Dir(scriptPath), 0750); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}

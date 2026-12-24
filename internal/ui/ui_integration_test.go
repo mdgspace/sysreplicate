@@ -80,7 +80,7 @@ func TestIntegrationRunRestore(t *testing.T) {
 	// Answers to: tarball path, overwrite confirmation, passphrase.
 	stdout, _ := runWithIO(t, archive+"\ny\n"+testPassphrase+"\n", RunRestore)
 
-	if !strings.Contains(stdout, "System restoration completed!") {
+	if !strings.Contains(stdout, "System restore completed successfully!") {
 		t.Errorf("restore didn't finish:\n%s", stdout)
 	}
 	if got := testutil.ReadFile(t, filepath.Join(home, ".ssh", "id_ed25519")); got != privateKey {

@@ -135,9 +135,10 @@ func ReadFile(t *testing.T, path string) string {
 
 // TarEntry is one entry of a .tar.gz archive.
 type TarEntry struct {
-	Name string
-	Mode int64
-	Body string
+	Name     string
+	Mode     int64
+	Body     string
+	Typeflag byte // zero means a regular file; for a link, Body is its target
 }
 
 // ReadTarGz returns the entries of the .tar.gz archive at path, in archive order.
@@ -188,8 +189,8 @@ func TarEntryMap(t *testing.T, path string) map[string]TarEntry {
 	return byName
 }
 
-// WriteTarGz writes entries, in order, as regular files into a new .tar.gz
-// archive at path. Tests use it to craft archives.
+// WriteTarGz writes entries, in order, into a new .tar.gz archive at path.
+// Tests use it to craft archives.
 func WriteTarGz(t *testing.T, path string, entries []TarEntry) {
 	t.Helper()
 	var buf bytes.Buffer
@@ -203,8 +204,16 @@ func WriteTarGz(t *testing.T, path string, entries []TarEntry) {
 			Size:     int64(len(entry.Body)),
 			Typeflag: tar.TypeReg,
 		}
+		if entry.Typeflag != 0 {
+			hdr.Typeflag = entry.Typeflag
+			hdr.Size = 0
+			hdr.Linkname = entry.Body
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			t.Fatalf("writing tar header for %s: %v", entry.Name, err)
+		}
+		if entry.Typeflag != 0 {
+			continue
 		}
 		if _, err := tw.Write([]byte(entry.Body)); err != nil {
 			t.Fatalf("writing tar body for %s: %v", entry.Name, err)
