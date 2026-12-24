@@ -47,10 +47,8 @@ func GenerateRestorationCommands(data *domain.AutomationData) []string {
 			}
 		}
 		for _, cronjob := range data.SystemCronjobs {
-			if cronjob.Type == "system" {
-				commands = append(commands, fmt.Sprintf("sudo cp automation/cron/%s %s",
-					filepath.Base(cronjob.Path), cronjob.Path))
-			} else if cronjob.Type == "cron_d" {
+			switch cronjob.Type {
+			case "system", "cron_d":
 				commands = append(commands, fmt.Sprintf("sudo cp automation/cron/%s %s",
 					filepath.Base(cronjob.Path), cronjob.Path))
 			}

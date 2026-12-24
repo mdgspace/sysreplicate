@@ -243,7 +243,7 @@ func (ubm *UnifiedBackupManager) backupAutomation(backupData *UnifiedBackupData)
 
 // creating one single tarball containing all backup data
 func (ubm *UnifiedBackupManager) createUnifiedTarball(backupData *UnifiedBackupData, tarballPath string) error {
-	if err := os.MkdirAll(filepath.Dir(tarballPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(tarballPath), 0750); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 

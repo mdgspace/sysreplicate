@@ -199,7 +199,7 @@ func RunDotfileBackup() {
 	manager := backup.NewDotfileBackupManager()
 
 	// Ensure "dist" directory exists
-	if err := os.MkdirAll(domain.OutputScriptsDirPath, os.ModePerm); err != nil {
+	if err := os.MkdirAll(domain.OutputScriptsDirPath, 0750); err != nil {
 		fmt.Printf("Failed to create output directory: %v\n", err)
 		return
 	}
@@ -235,17 +235,17 @@ func RunPackageReplication() {
 		return
 	}
 
-	if err := os.MkdirAll(domain.OutputSysDirPath, 0744); err != nil {
+	if err := os.MkdirAll(domain.OutputSysDirPath, 0750); err != nil {
 		log.Println("Error creating sys output directory:", err)
 		return
 	}
 
-	if err := os.WriteFile(domain.JsonOutputPath, jsonObj, 0644); err != nil {
+	if err := os.WriteFile(domain.JsonOutputPath, jsonObj, 0600); err != nil {
 		log.Println("Error writing JSON output:", err)
 		return
 	}
 
-	if err := os.MkdirAll(domain.OutputScriptsDirPath, 0744); err != nil {
+	if err := os.MkdirAll(domain.OutputScriptsDirPath, 0750); err != nil {
 		log.Println("Error creating scripts output directory:", err)
 		return
 	}

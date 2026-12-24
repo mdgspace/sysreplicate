@@ -1,11 +1,10 @@
 name: CI
 
-# No workflow_dispatch: a manual run has no diff, so the lint action would check the
-# whole tree and fail on old problems. Use "Re-run jobs" on an existing run instead.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -72,8 +71,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      # only-new-issues reads the pull request diff through the GitHub API.
-      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,7 +107,3 @@ jobs:
         with:
           # Dependabot doesn't update this; bump it by hand together with go-version above.
           version: v2.16.0
-          # The existing code has known lint problems (unchecked Close errors, loose file
-          # modes). Only lines a change touches are checked, so old code is cleaned up as it
-          # is edited instead of in one large commit. This is deliberate.
-          only-new-issues: true

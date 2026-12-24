@@ -174,7 +174,7 @@ func (rm *RestoreManager) restoreKeys(passphrase string) error {
 
 		//// Ensure directory exists
 		dir := filepath.Dir(encKey.OriginalPath)
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if err := os.MkdirAll(dir, 0700); err != nil {
 			fmt.Printf("Warning: Failed to create directory %s: %v\n", dir, err)
 			continue
 		}
@@ -234,7 +234,7 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) error {
 
 			// Ensure directory exists
 			dir := filepath.Dir(targetPath)
-			if err := os.MkdirAll(dir, 0755); err != nil {
+			if err := os.MkdirAll(dir, 0750); err != nil {
 				fmt.Printf("Warning: Failed to create directory %s: %v\n", dir, err)
 				continue
 			}
@@ -277,7 +277,7 @@ func (rm *RestoreManager) generateInstallScript() error {
 	scriptPath := domain.RestoreScriptPath
 
 	// dir check
-	if err := os.MkdirAll(filepath.Dir(scriptPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(scriptPath), 0750); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
