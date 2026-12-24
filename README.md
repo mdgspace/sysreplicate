@@ -296,6 +296,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #35 | Unit and integration tests, run in CI as separate steps |
 | PR #34 | Every Go file gofmt-formatted; CI checks formatting on every Go file |
 | PR #33 | `AGENTS.md`, the long-term vision doc and the feature context template |
 | PR #32 | Dependency updates (Bubble Tea, Lip Gloss, `golang.org/x/crypto`); Go 1.26 minimum |

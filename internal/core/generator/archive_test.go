@@ -1,12 +1,16 @@
 package generator
 
 import (
+	"archive/tar"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -65,6 +69,107 @@ func TestCreateBackupTarballCreateError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing-dir", "keys.tar.gz")
 	if err := CreateBackupTarball(&domain.BackupData{}, path); err == nil {
 		t.Error("CreateBackupTarball into a missing folder returned no error")
+	}
+}
+
+func TestWriteTarGzRemovesArchiveWhenWriteFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backup.tar.gz")
+	writeErr := errors.New("disk on fire")
+
+	err := WriteTarGz(path, func(*tar.Writer) error { return writeErr })
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("WriteTarGz error = %v, want %v", err, writeErr)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("failed archive %s was left behind (Lstat error %v)", path, err)
+	}
+}
+
+func TestWriteTarGzReportsCloseErrors(t *testing.T) {
+	// Nothing reaches the disk until Close writes the tar trailer and gzip footer.
+	path := testutil.FullDiskPath(t, "backup.tar.gz")
+
+	err := WriteTarGz(path, func(*tar.Writer) error { return nil })
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("WriteTarGz error = %v, want ENOSPC", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("failed archive %s was left behind (Lstat error %v)", path, err)
+	}
+}
+
+func TestAddFileToTarMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	present := filepath.Join(dir, "present.txt")
+	testutil.WriteFile(t, present, "kept", 0o600)
+	path := filepath.Join(dir, "backup.tar.gz")
+
+	err := WriteTarGz(path, func(tw *tar.Writer) error {
+		if err := AddFileToTar(tw, filepath.Join(dir, "missing.txt"), "missing.txt"); err == nil {
+			t.Error("AddFileToTar on a missing file returned no error")
+		}
+		return AddFileToTar(tw, present, "present.txt")
+	})
+	if err != nil {
+		t.Fatalf("WriteTarGz: %v", err)
+	}
+	entries := testutil.ReadTarGz(t, path)
+	if len(entries) != 1 || entries[0].Name != "present.txt" || entries[0].Body != "kept" {
+		t.Errorf("archive entries = %+v, want only present.txt", entries)
+	}
+}
+
+func TestAddFileToTarSizeChangesAfterStat(t *testing.T) {
+	// /proc files report size 0 but have content, like a file that grows during the backup.
+	const procFile = "/proc/self/status"
+	if _, err := os.Stat(procFile); err != nil {
+		t.Skipf("%s is not available: %v", procFile, err)
+	}
+	path := filepath.Join(t.TempDir(), "backup.tar.gz")
+
+	err := WriteTarGz(path, func(tw *tar.Writer) error {
+		if err := AddFileToTar(tw, procFile, "status"); err != nil {
+			return err
+		}
+		return AddFileToTar(tw, procFile, "status-again")
+	})
+	if err != nil {
+		t.Fatalf("WriteTarGz: %v", err)
+	}
+	entries := testutil.ReadTarGz(t, path)
+	if len(entries) != 2 || !strings.Contains(entries[0].Body, "Name:") || !strings.Contains(entries[1].Body, "Name:") {
+		t.Errorf("archive entries = %+v, want two copies of %s", entryNames(entries), procFile)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("archive mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestAddFileToTarRejectsFolders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backup.tar.gz")
+	err := WriteTarGz(path, func(tw *tar.Writer) error {
+		if err := AddFileToTar(tw, t.TempDir(), "folder"); err == nil {
+			t.Error("AddFileToTar on a folder returned no error")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WriteTarGz: %v", err)
+	}
+}
+
+func TestCreateDotfilesBackupTarballDiskFull(t *testing.T) {
+	path := testutil.FullDiskPath(t, "dotfiles.tar.gz")
+	err := CreateDotfilesBackupTarball(&domain.BackupMetadata{Hostname: "box"}, path)
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("CreateDotfilesBackupTarball error = %v, want ENOSPC", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("failed archive %s was left behind (Lstat error %v)", path, err)
 	}
 }
 

@@ -294,7 +294,7 @@ This is where SysReplicate should be better than anything else.
 | RST-05 | Conflict strategy | Keep a copy (default), skip or overwrite, per section or per file | 1 | 🟡 overwrites everything |
 | RST-06 | Staging restore | Write everything to a folder for inspection instead of in place | 2 | ⬜ |
 | RST-07 | Different username | Rewrite `/home/old` to `/home/new` in text configs, with a preview | 3 | ⬜ |
-| RST-08 | Permissions | `~/.ssh` 700 and 600, `~/.gnupg` 700, owners and modes from the manifest | 0 | 🟡 |
+| RST-08 | Permissions | `~/.ssh` 700 and 600, `~/.gnupg` 700, owners and modes from the manifest | 1 | 🟡 new key folders get 700; owners and modes from a manifest need ARC-03 |
 | RST-09 | Services | Enable what was enabled before, nothing more | 1 | 🟡 enables every unit found |
 | RST-10 | Logged-out restore | Offer to run from a text console so running apps cannot overwrite restored settings | 3 | ⬜ |
 | RST-11 | Journal and resume | Every action recorded; an interrupted restore carries on | 2 | ⬜ |
@@ -503,7 +503,6 @@ Small, independent fixes. No design decisions needed.
 | Walk `~/.config` with a default exclude list | CFG-02 | `internal/core/backup/dotfile_scanner.go` |
 | Back up all of `~/.ssh` instead of matching file names | SEC-01 | `internal/core/backup/search.go` |
 | Export GPG keys with `gpg` instead of copying files | SEC-02 | `internal/core/backup/` |
-| Set `~/.ssh` and `~/.gnupg` permissions correctly on restore | RST-08 | `internal/core/backup/restore.go` |
 | Hide the passphrase while typing | ARC-05 | `internal/ui/backup_integration.go` |
 | Stop storing file contents inside the JSON; make shell history and `.npmrc` opt-in | CFG-07 | `internal/core/backup/unified_backup.go` |
 | Handle a missing `yay` on plain Arch (build it from the AUR or skip with a message) | PKG-02 | `internal/core/generator/scripts.go` |
@@ -525,7 +524,7 @@ Already in place and kept as they are: ARC-01, CFG-01, SEC-06.
 
 ### Phase 1: foundation
 
-SYS-02, SYS-06, CFG-08, ETC-02, ETC-03, PLN-01, PLN-02, ARC-02, ARC-03, ARC-04, ARC-06, ARC-07, ARC-12, RST-05, RST-09, RST-14, EXP-01, EXP-02, UI-01, UI-03, UI-04, UI-05, plus the `pkgmgr`/`collect`/`plan` packages from [§7](#7-architecture) and the container CI matrix.
+SYS-02, SYS-06, CFG-08, ETC-02, ETC-03, PLN-01, PLN-02, ARC-02, ARC-03, ARC-04, ARC-06, ARC-07, ARC-12, RST-05, RST-08, RST-09, RST-14, EXP-01, EXP-02, UI-01, UI-03, UI-04, UI-05, plus the `pkgmgr`/`collect`/`plan` packages from [§7](#7-architecture) and the container CI matrix.
 
 **Done when:** subcommands replace the menu, archive v2 is the only format, and CI backs up in an Arch container and plans in Fedora, Debian and openSUSE containers.
 

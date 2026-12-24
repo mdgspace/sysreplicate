@@ -1,9 +1,12 @@
 package generator
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
@@ -183,6 +186,17 @@ func TestGenerateInstallScriptCreateError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing-dir", "install.sh")
 	if err := GenerateInstallScript("arch", nil, nil, path); err == nil {
 		t.Error("GenerateInstallScript into a missing folder returned no error")
+	}
+}
+
+func TestGenerateInstallScriptRemovesFailedScript(t *testing.T) {
+	path := testutil.FullDiskPath(t, "install.sh")
+	err := GenerateInstallScript("arch", map[string][]string{"official_packages": {"git"}}, nil, path)
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("GenerateInstallScript error = %v, want ENOSPC", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("half-written script %s was left behind (Lstat error %v)", path, err)
 	}
 }
 

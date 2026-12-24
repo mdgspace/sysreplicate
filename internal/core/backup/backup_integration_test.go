@@ -357,7 +357,6 @@ func TestIntegrationRestoreKeyFolderModes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip("known bug (AGENTS.md §5): ~/.ssh and ~/.gnupg are created with mode 0755 on restore; remove this skip in the PR that fixes it")
 
 	home := setupBackupHost(t)
 	tarball := createUnifiedBackup(t)

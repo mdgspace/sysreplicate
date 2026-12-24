@@ -14,15 +14,6 @@ var (
 			PaddingLeft(4).
 			Width(80)
 
-	secondaryBanner = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#FAFAFA")).
-			Background(lipgloss.Color("#626262")).
-			PaddingTop(1).
-			PaddingBottom(1).
-			PaddingLeft(4).
-			Width(80)
-
 	titleStyle = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(lipgloss.Color("#FAFAFA"))
@@ -45,7 +36,4 @@ var (
 
 	errorStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#FF0000"))
-
-	warningStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFA500"))
 )

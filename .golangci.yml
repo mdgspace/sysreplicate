@@ -1,8 +1,6 @@
 version: "2"
 
-# CI runs this with only-new-issues, so existing problems don't fail a build;
-# lines you add or change must pass. Locally:
-#   golangci-lint run --new-from-merge-base=origin/main
+# CI lints every Go file with this config. Locally: golangci-lint run
 
 linters:
   # errcheck, govet, ineffassign, staticcheck, unused
@@ -21,6 +19,5 @@ linters:
       require-explanation: true
       require-specific: true
 
-# No formatters here on purpose. In new-issues mode golangci-lint would check
-# formatting only on changed lines, and in testing it missed some of those too. CI runs
-# gofmt over every tracked Go file in its own step instead (see .github/workflows/ci.yml).
+# No formatters here: CI runs gofmt over every tracked Go file in its own step
+# (see .github/workflows/ci.yml), so a formatting failure lists the files to fix.

@@ -10,12 +10,21 @@ import (
 
 // generateInstallScript creates a shell script to install all packages for the given distro.
 // Returns an error if the script cannot be created or written.
-func GenerateInstallScript(baseDistro string, packages map[string][]string, automationData *domain.AutomationData, scriptPath string) error {
+func GenerateInstallScript(baseDistro string, packages map[string][]string, automationData *domain.AutomationData, scriptPath string) (err error) {
 	f, err := os.Create(scriptPath)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() {
+		closeErr := f.Close()
+		if err == nil {
+			err = closeErr
+		}
+		// A half-written script must not be left behind for the user to run.
+		if err != nil {
+			_ = os.Remove(scriptPath)
+		}
+	}()
 
 	_, err = fmt.Fprintln(f, "#!/bin/bash\nset -e\necho 'Starting package installation...'")
 	if err != nil {
@@ -41,8 +50,8 @@ func GenerateInstallScript(baseDistro string, packages map[string][]string, auto
 	case "gentoo":
 		officialInstallCmd = domain.GentooInstallCmd
 	default:
-		_, _ = fmt.Fprintln(f, "echo 'Unsupported distro for script generation.'")
-		return nil
+		_, err = fmt.Fprintln(f, "echo 'Unsupported distro for script generation.'")
+		return err
 	}
 
 	for repo, pkgs := range packages {

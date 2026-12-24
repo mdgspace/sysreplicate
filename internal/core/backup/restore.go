@@ -7,6 +7,7 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -94,13 +95,13 @@ func (rm *RestoreManager) extractBackupData(tarballPath string) error {
 	if err != nil {
 		return fmt.Errorf("failed to open tarball: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	gzipReader, err := gzip.NewReader(file)
 	if err != nil {
 		return fmt.Errorf("failed to create gzip reader: %w", err)
 	}
-	defer gzipReader.Close()
+	defer func() { _ = gzipReader.Close() }()
 
 	tarReader := tar.NewReader(gzipReader)
 
@@ -173,7 +174,7 @@ func (rm *RestoreManager) restoreKeys(passphrase string) error {
 
 		//// Ensure directory exists
 		dir := filepath.Dir(encKey.OriginalPath)
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if err := os.MkdirAll(dir, 0700); err != nil {
 			fmt.Printf("Warning: Failed to create directory %s: %v\n", dir, err)
 			continue
 		}
@@ -202,13 +203,13 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) error {
 	if err != nil {
 		return fmt.Errorf("failed to open tarball: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	gzipReader, err := gzip.NewReader(file)
 	if err != nil {
 		return fmt.Errorf("failed to create gzip reader: %w", err)
 	}
-	defer gzipReader.Close()
+	defer func() { _ = gzipReader.Close() }()
 
 	tarReader := tar.NewReader(gzipReader)
 
@@ -233,7 +234,7 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) error {
 
 			// Ensure directory exists
 			dir := filepath.Dir(targetPath)
-			if err := os.MkdirAll(dir, 0755); err != nil {
+			if err := os.MkdirAll(dir, 0750); err != nil {
 				fmt.Printf("Warning: Failed to create directory %s: %v\n", dir, err)
 				continue
 			}
@@ -244,8 +245,9 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) error {
 				fmt.Printf("Warning: Failed to create file %s: %v\n", targetPath, err)
 				continue
 			}
-			_, err = io.Copy(targetFile, tarReader)
-			targetFile.Close()
+			_, copyErr := io.CopyN(targetFile, tarReader, header.Size)
+			closeErr := targetFile.Close()
+			err = errors.Join(copyErr, closeErr)
 
 			if err != nil {
 				fmt.Printf("Warning: Failed to copy dotfile content: %v\n", err)
@@ -275,7 +277,7 @@ func (rm *RestoreManager) generateInstallScript() error {
 	scriptPath := domain.RestoreScriptPath
 
 	// dir check
-	if err := os.MkdirAll(filepath.Dir(scriptPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(scriptPath), 0750); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
