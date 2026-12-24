@@ -2,16 +2,15 @@ package backup
 
 import (
 	"archive/tar"
-	"compress/gzip"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
+	"github.com/mdgspace/sysreplicate/internal/core/generator"
 	"github.com/mdgspace/sysreplicate/internal/domain"
 	"github.com/mdgspace/sysreplicate/internal/platform"
 )
@@ -248,18 +247,6 @@ func (ubm *UnifiedBackupManager) createUnifiedTarball(backupData *UnifiedBackupD
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	file, err := os.Create(tarballPath)
-	if err != nil {
-		return fmt.Errorf("failed to create tarball: %w", err)
-	}
-	defer file.Close()
-
-	gzipWriter := gzip.NewWriter(file)
-	defer gzipWriter.Close()
-
-	tarWriter := tar.NewWriter(gzipWriter)
-	defer tarWriter.Close()
-
 	jsonData, err := json.MarshalIndent(backupData, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal backup data: %w", err)
@@ -270,76 +257,48 @@ func (ubm *UnifiedBackupManager) createUnifiedTarball(backupData *UnifiedBackupD
 		return fmt.Errorf("failed to hash backup data: %w", err)
 	}
 
-	hashEntry := &tar.Header{
-		Name: "integrity.hash",
-		Mode: 0644,
-		Size: int64(len(hash)),
-	}
-	if err := tarWriter.WriteHeader(hashEntry); err != nil {
-		return fmt.Errorf("failed to write integrity.hash header: %w", err)
-	}
-	if _, err := tarWriter.Write([]byte(hash)); err != nil {
-		return fmt.Errorf("failed to write integrity.hash: %w", err)
-	}
-
-	header := &tar.Header{
-		Name: "unified_backup.json",
-		Mode: 0644,
-		Size: int64(len(jsonData)),
-	}
-	if err := tarWriter.WriteHeader(header); err != nil {
-		return fmt.Errorf("failed to write header: %w", err)
-	}
-	if _, err := tarWriter.Write(jsonData); err != nil {
-		return fmt.Errorf("failed to write backup data: %w", err)
-	}
-
-	// Add dotfiles as separate entries (non-binary only)
-	for _, dotfile := range backupData.Dotfiles {
-		if dotfile.IsDir || dotfile.IsBinary {
-			continue
+	return generator.WriteTarGz(tarballPath, func(tarWriter *tar.Writer) error {
+		hashEntry := &tar.Header{
+			Name: "integrity.hash",
+			Mode: 0644,
+			Size: int64(len(hash)),
+		}
+		if err := tarWriter.WriteHeader(hashEntry); err != nil {
+			return fmt.Errorf("failed to write integrity.hash header: %w", err)
+		}
+		if _, err := tarWriter.Write([]byte(hash)); err != nil {
+			return fmt.Errorf("failed to write integrity.hash: %w", err)
 		}
 
-		file, err := os.Open(dotfile.Path)
-		if err != nil {
-			fmt.Printf("Warning: Could not open dotfile %s: %v\n", dotfile.Path, err)
-			continue
+		header := &tar.Header{
+			Name: "unified_backup.json",
+			Mode: 0644,
+			Size: int64(len(jsonData)),
+		}
+		if err := tarWriter.WriteHeader(header); err != nil {
+			return fmt.Errorf("failed to write header: %w", err)
+		}
+		if _, err := tarWriter.Write(jsonData); err != nil {
+			return fmt.Errorf("failed to write backup data: %w", err)
 		}
 
-		info, err := file.Stat()
-		if err != nil {
-			file.Close()
-			continue
+		// Add dotfiles as separate entries (non-binary only)
+		for _, dotfile := range backupData.Dotfiles {
+			if dotfile.IsDir || dotfile.IsBinary {
+				continue
+			}
+			if err := generator.AddFileToTar(tarWriter, dotfile.Path, "dotfiles/"+dotfile.RealPath); err != nil {
+				fmt.Printf("Warning: Failed to add dotfile %s to tarball: %v\n", dotfile.Path, err)
+			}
 		}
 
-		hdr, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			file.Close()
-			continue
+		if backupData.Automation != nil {
+			am := automation.NewAutomationManager()
+			if err := am.BackupAutomation(backupData.Automation, tarWriter); err != nil {
+				fmt.Printf("Warning: Failed to add automation files to tarball: %v\n", err)
+			}
 		}
 
-		hdr.Name = "dotfiles/" + dotfile.RealPath
-
-		if err := tarWriter.WriteHeader(hdr); err != nil {
-			file.Close()
-			continue
-		}
-
-		_, err = io.Copy(tarWriter, file)
-		file.Close()
-
-		if err != nil {
-			fmt.Printf("Warning: Failed to add dotfile %s to tarball: %v\n", dotfile.Path, err)
-		}
-	}
-
-	if backupData.Automation != nil {
-		am := automation.NewAutomationManager()
-		err := am.BackupAutomation(backupData.Automation, tarWriter)
-		if err != nil {
-			fmt.Printf("Warning: Failed to add automation files to tarball: %v\n", err)
-		}
-	}
-
-	return nil
+		return nil
+	})
 }

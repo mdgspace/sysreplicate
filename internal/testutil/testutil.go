@@ -108,6 +108,21 @@ func WriteFile(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
+// FullDiskPath returns a symlink to /dev/full, where every write fails with ENOSPC.
+func FullDiskPath(t *testing.T, name string) string {
+	t.Helper()
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skipf("/dev/full is not available: %v", err)
+	}
+	_ = full.Close()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.Symlink("/dev/full", path); err != nil {
+		t.Fatalf("linking %s to /dev/full: %v", path, err)
+	}
+	return path
+}
+
 // ReadFile returns the content of path and fails the test if it can't be read.
 func ReadFile(t *testing.T, path string) string {
 	t.Helper()
