@@ -338,18 +338,60 @@ func TestIntegrationRestoreWrongPassphrase(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip(`known bug (AGENTS.md §5): A wrong passphrase still overwrites dotfiles and prints "completed successfully"; "Keys restored" shows the number of keys in the archive, not the number restored, and "Dotfiles restored" counts every scanned entry, including ~/.config and binary files; remove this skip in the PR that fixes it`)
 
 	home := setupBackupHost(t)
 	tarball := createUnifiedBackup(t)
+	wipeHome(t, home)
 	bashrc := filepath.Join(home, ".bashrc")
 	testutil.WriteFile(t, bashrc, "# set up on the new machine\n", 0o644)
 
-	if err := NewRestoreManager().RestoreFromBackup(tarball, "wrong passphrase"); err == nil {
-		t.Error("restore with the wrong passphrase reported success")
+	err := NewRestoreManager().RestoreFromBackup(tarball, "wrong passphrase")
+	if err == nil || !strings.Contains(err.Error(), "wrong passphrase") {
+		t.Fatalf("RestoreFromBackup(wrong passphrase) error = %v, want a wrong-passphrase error", err)
 	}
 	if got := testutil.ReadFile(t, bashrc); got != "# set up on the new machine\n" {
 		t.Errorf("restore with the wrong passphrase overwrote .bashrc with %q", got)
+	}
+	assertMissing(t,
+		filepath.Join(home, ".ssh", "id_ed25519"),
+		filepath.Join(home, ".gnupg"),
+		domain.RestoreScriptPath,
+	)
+}
+
+func TestIntegrationRestoreOldArchiveWithoutKeyParams(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	home := testutil.FakeHome(t)
+	testutil.WorkDir(t)
+
+	payload, err := json.Marshal(&UnifiedBackupData{
+		BaseDistro:    "arch",
+		EncryptedKeys: map[string]domain.EncryptedKey{"id_ed25519": {OriginalPath: filepath.Join(home, ".ssh", "id_ed25519"), EncryptedData: "c2VjcmV0", Permissions: 0o600}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tarball := filepath.Join(t.TempDir(), "old.tar.gz")
+	testutil.WriteTarGz(t, tarball, []testutil.TarEntry{
+		{Name: "unified_backup.json", Body: string(payload)},
+		{Name: "dotfiles/.bashrc", Mode: 0o644, Body: "# old bashrc\n"},
+	})
+
+	rm := NewRestoreManager()
+	if err := rm.RestoreFromBackup(tarball, "any passphrase"); err != nil {
+		t.Fatalf("RestoreFromBackup(old archive): %v", err)
+	}
+	if got := testutil.ReadFile(t, filepath.Join(home, ".bashrc")); got != "# old bashrc\n" {
+		t.Errorf(".bashrc = %q, want the archived one", got)
+	}
+	if _, err := os.Stat(domain.RestoreScriptPath); err != nil {
+		t.Errorf("install script not generated: %v", err)
+	}
+	assertMissing(t, filepath.Join(home, ".ssh", "id_ed25519"))
+	if rm.warnings != 1 {
+		t.Errorf("warnings = %d, want 1 for the skipped keys", rm.warnings)
 	}
 }
 
@@ -379,16 +421,34 @@ func TestIntegrationRestoreRejectsPathsOutsideHome(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip("known bug (AGENTS.md §5): Tar entries under dotfiles/ are not checked for .., so a crafted archive can write outside $HOME; the unkeyed hash doesn't prevent this; remove this skip in the PR that fixes it")
 
-	root := t.TempDir()
-	home := filepath.Join(root, "home")
+	t.Run("dot-dot", func(t *testing.T) {
+		home := craftedRestoreHome(t)
+		escaped := filepath.Join(filepath.Dir(home), "escaped.txt")
+		assertCraftedEntryRejected(t, home, "dotfiles/../escaped.txt", escaped)
+	})
+	t.Run("absolute path", func(t *testing.T) {
+		home := craftedRestoreHome(t)
+		absolute := filepath.Join(filepath.Dir(home), "escaped.txt")
+		assertCraftedEntryRejected(t, home, "dotfiles/"+absolute, absolute, filepath.Join(home, absolute))
+	})
+}
+
+func craftedRestoreHome(t *testing.T) string {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "home")
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
 	testutil.WorkDir(t)
+	return home
+}
 
+// assertCraftedEntryRejected restores an archive holding a good dotfile and then
+// entryName, and checks that the restore fails without writing anything.
+func assertCraftedEntryRejected(t *testing.T, home, entryName string, mustNotExist ...string) {
+	t.Helper()
 	payload, err := json.Marshal(&UnifiedBackupData{BaseDistro: "arch", KeyDerivationParams: testParams()})
 	if err != nil {
 		t.Fatal(err)
@@ -397,11 +457,15 @@ func TestIntegrationRestoreRejectsPathsOutsideHome(t *testing.T) {
 	testutil.WriteTarGz(t, crafted, []testutil.TarEntry{
 		{Name: "integrity.hash", Body: hashOf(t, string(payload))},
 		{Name: "unified_backup.json", Body: string(payload)},
-		{Name: "dotfiles/../escaped.txt", Mode: 0o644, Body: "written outside $HOME"},
+		{Name: "dotfiles/.bashrc", Mode: 0o644, Body: "# from the crafted archive\n"},
+		{Name: entryName, Mode: 0o644, Body: "written outside $HOME"},
 	})
 
-	_ = NewRestoreManager().RestoreFromBackup(crafted, passphrase)
-	assertMissing(t, filepath.Join(root, "escaped.txt"))
+	err = NewRestoreManager().RestoreFromBackup(crafted, passphrase)
+	if err == nil || !strings.Contains(err.Error(), "unsafe archive entry") {
+		t.Errorf("RestoreFromBackup(crafted) error = %v, want an unsafe-entry error", err)
+	}
+	assertMissing(t, append(mustNotExist, filepath.Join(home, ".bashrc"), domain.RestoreScriptPath)...)
 }
 
 func TestIntegrationRestoreUnpacksAutomationFiles(t *testing.T) {

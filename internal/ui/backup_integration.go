@@ -143,7 +143,6 @@ func RunRestore() {
 		return
 	}
 
-	fmt.Println("\nSystem restoration completed!")
 	fmt.Println()
 	fmt.Println("Next steps:")
 	fmt.Println("1. Run the generated package installation script")
