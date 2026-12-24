@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-24, commit `209ac7c` on `main`.
+> **Last verified against the code:** 2026-12-24, commit `258b5e3` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -41,7 +41,7 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 | Vet | `go vet ./...` |
 | Format changed files | `gofmt -w <files you changed>` |
 | Tests | `go test -race ./...` runs unit and integration tests; add `-short` for unit tests only. See [§6.5](#65-tests-mandatory-when-relevant) |
-| Lint, as CI does | `golangci-lint run --new-from-merge-base=origin/main` (golangci-lint v2.16.0, config in `.golangci.yml`) |
+| Lint, as CI does | `golangci-lint run` (golangci-lint v2.16.0, config in `.golangci.yml`) |
 | Vulnerability scan | `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...` |
 
 - Go version: `go.mod` declares `go 1.26.0` as the minimum, because `golang.org/x/crypto`, `x/sys` and `x/text` require it. Only Go 1.26 and 1.27 get upstream fixes, so build releases with a current Go.
@@ -55,20 +55,18 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 
 | Workflow and job | Runs on | Checks |
 |---|---|---|
-| `workflows/ci.yml`, Test | Pull requests, pushes to `main` | `go mod tidy -diff`, `go mod verify`, build (amd64 and arm64), vet, then unit tests (`-short`) and integration tests (`-run '^TestIntegration'`) as separate steps, both with `-race -shuffle=on`. Runs twice: on the exact `go.mod` version and on the latest stable Go |
-| `workflows/ci.yml`, Lint | Pull requests, pushes to `main` | gofmt on every tracked Go file; golangci-lint v2.16.0 (on Go 1.27.x) on changed lines only |
+| `workflows/ci.yml`, Test | Pull requests, pushes to `main`, manual | `go mod tidy -diff`, `go mod verify`, build (amd64 and arm64), vet, then unit tests (`-short`) and integration tests (`-run '^TestIntegration'`) as separate steps, both with `-race -shuffle=on`. Runs twice: on the exact `go.mod` version and on the latest stable Go |
+| `workflows/ci.yml`, Lint | Pull requests, pushes to `main`, manual | gofmt and golangci-lint v2.16.0 (on Go 1.27.x) on every tracked Go file |
 | `workflows/govulncheck.yml` | Pull requests, pushes to `main`, weekly, manual | govulncheck v1.11.0 with the latest stable Go |
 | `dependabot.yml` | Monthly, 7-day cooldown | One grouped PR for GitHub Actions, one for Go modules |
 
 Decisions in the CI setup that are deliberate, not gaps:
-- golangci-lint looks only at what a change touches, because the existing code has 20 errcheck, 9 gosec, 2 unused and 1 staticcheck findings. Widen it to the whole tree only after cleanup commits make it pass.
-- gofmt runs as its own step over every tracked Go file, not as a golangci-lint formatter: in new-issues mode golangci-lint would check formatting only on changed lines, and in testing it missed some of those.
+- gofmt runs as its own step, not as a golangci-lint formatter, so CI checks exactly what `gofmt -l` reports locally. The golangci-lint step still runs when only gofmt failed, so both kinds of problem show at once.
 - The lint job pins Go to 1.27.x instead of `stable`, because golangci-lint can't load packages built by a newer Go than the one it was compiled with. Bump that Go version and the golangci-lint `version` together, by hand. Dependabot updates neither, nor the govulncheck version.
-- `ci.yml` can't be started by hand. A manual run has no diff, so lint would check the whole tree and fail on old problems. Use "Re-run jobs" instead.
+- `ci.yml` can be started by hand from the Actions tab, for example to check `main` after a Go or golangci-lint update.
 - govulncheck uses the latest Go instead of the `go.mod` minimum, which would report standard library advisories already fixed in newer releases. Advisories it lists as "not called" don't fail the job.
 - Actions are pinned to full commit SHAs with a version comment. Keep that form when editing; Dependabot updates them after a 7-day cooldown.
 - A new push to a pull request cancels that PR's previous run. Every push to `main` gets its own run.
-- golangci-lint judges only changed lines, so a problem a change causes on an untouched line isn't reported. For example, deleting a function's last caller leaves the function `unused` at a line the change didn't touch. Reviewers should watch for this.
 
 ## 4. Architecture
 
@@ -133,7 +131,7 @@ The table describes the intended layering. Two places in today's code break it; 
 | | `backup.go` | `BackupAutomation` (writes unit and cron files into the tarball), `ValidateAutomationData` |
 | | `restore.go` | `GenerateRestorationCommands`: `cp`, `systemctl enable --now` and `crontab` lines for the install script |
 | `internal/core/generator` | `scripts.go` | `GenerateInstallScript(baseDistro, packages, automation, path)` |
-| | `archive.go` | `CreateBackupTarball` (keys-only), `CreateDotfilesBackupTarball` |
+| | `archive.go` | `WriteTarGz` (writes a 0600 .tar.gz and deletes it if any step, closing included, fails), `AddFileToTar` (reads the whole file, so a file that changes during the backup can't break the archive), `CreateBackupTarball` (keys-only), `CreateDotfilesBackupTarball` |
 | | `metadata.go` | `GenerateMetadata` (package JSON for menu option 3) |
 | `internal/platform` | `distro.go` | `knownDistros` map, `DetectDistro() (distro, baseDistro)`, `IsImmutableDistro()` |
 | | `packages.go` | `FetchPackages(baseDistro)` runs the fetch command for the family, plus Flatpak and Snap |
@@ -141,7 +139,7 @@ The table describes the intended layering. Two places in today's code break it; 
 | | `metadata.go` | `SystemInfo`, `KeyDerivationParams`, `BackupData`, `EncryptedKey`, `Dotfile`, `BackupMetadata` |
 | | `automation.go` | `AutomationData`, `SystemDUnit`, `Cronjob` |
 | `internal/util` | `logging.go` | `Logger` with Debug/Info/Warn/Error levels (used by the automation package) |
-| `internal/testutil` | `testutil.go` | `FakeHome`, `WorkDir`, `FakePATH`, `Umask`, and helpers to write files with exact modes and read or write `.tar.gz` archives |
+| `internal/testutil` | `testutil.go` | `FakeHome`, `WorkDir`, `FakePATH`, `Umask`, `FullDiskPath` (a link to `/dev/full`, for testing write and close errors), and helpers to write files with exact modes and read or write `.tar.gz` archives |
 
 ### 4.3 Flows
 
@@ -214,7 +212,7 @@ VISION.md Phase 1 replaces this with one `PackageManager` implementation per fam
 - Core backup and restore code prints progress with `fmt.Println` directly. New code should return results and errors and leave printing to `ui`; don't add more direct printing in core packages.
 - The automation package logs through `util.Logger` (`automation.Log`) to stderr.
 - Most core errors are wrapped with context (`fmt.Errorf("...: %w", err)`). The generator package mostly returns bare errors.
-- Errors from deferred `Close()` calls on files, gzip and tar writers are ignored everywhere, so a truncated archive can be reported as a success.
+- Every archive is written through `generator.WriteTarGz`, which reports errors from closing the tar, gzip and file writers and deletes a half-written archive. `GenerateInstallScript` deletes a half-written script the same way.
 - Per-item failures (one key, one dotfile) are printed as warnings and skipped rather than aborting the run.
 - Go map iteration order is random. `GenerateInstallScript` loops over the packages map, so the order of script sections (official, yay, Flatpak, Snap) changes between runs; `restoreKeys` also loops over a map. Sort keys before asserting on output in tests.
 
@@ -249,7 +247,6 @@ These are real defects, not design choices. Fixes are planned in [VISION Phase 0
 | The GPG public keyring (`pubring.kbx`, `public-keys.d/pubring.db`) is not matched | `internal/domain/constants.go`, `search.go` |
 | A wrong passphrase still overwrites dotfiles and prints "completed successfully"; "Keys restored" shows the number of keys in the archive, not the number restored, and "Dotfiles restored" counts every scanned entry, including `~/.config` and binary files | `internal/core/backup/restore.go` |
 | Keys are restored to the old machine's absolute paths (such as `/home/olduser/.ssh/...`), while dotfiles go to the new `$HOME`; a different username breaks key restore | `internal/core/backup/restore.go` |
-| `~/.ssh` and `~/.gnupg` are created with mode 0755 on restore | `internal/core/backup/restore.go` |
 | Tar entries under `dotfiles/` are not checked for `..`, so a crafted archive can write outside `$HOME`; the unkeyed hash doesn't prevent this | `internal/core/backup/restore.go` |
 | The passphrase is echoed while typing | `internal/ui/backup_integration.go` |
 | `.npmrc` and shell history are stored in plain text, twice | `internal/domain/constants.go`, `unified_backup.go` |
@@ -335,8 +332,8 @@ When you work on a feature or a fix and tests are relevant, write them **in the 
 - Never pass data from the system or an archive through `sh -c`. Run host commands with `exec.Command(name, args...)` and separate arguments.
 - When writing text into the generated install script, shell-quote every value that came from the system or an archive (single quotes, with embedded quotes escaped). Never interpolate it raw.
 - Keep `internal/domain` free of I/O.
-- Check the error from `Close()` on anything you write (files, gzip and tar writers); errcheck enforces this. For a file opened read-only, `defer func() { _ = f.Close() }()` is fine.
-- gosec flags directory modes above 0750 and file modes above 0600. Use the tight mode where you can (always for keys and `~/.ssh`). Where a wider mode is right, such as the install script's 0755, add `//nolint:gosec // <reason>`. Every `//nolint` must name the linter and give a reason (nolintlint).
+- Check the error from `Close()` on anything you write (files, gzip and tar writers); errcheck enforces this. Write new archives with `generator.WriteTarGz`, which already does. For a file opened read-only, `defer func() { _ = f.Close() }()` is fine.
+- gosec flags directory modes above 0750 and file modes above 0600. Use the tight mode where you can (always for keys and `~/.ssh`). Where a wider mode is right, add `//nolint:gosec // <reason>`. Every `//nolint` must name the linter and give a reason (nolintlint).
 - Comment only where the intent isn't obvious from the code.
 
 ### 6.7 Commits and pull requests
