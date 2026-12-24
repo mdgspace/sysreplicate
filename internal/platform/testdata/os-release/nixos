@@ -1,0 +1,6 @@
+BUG_REPORT_URL="https://github.com/NixOS/nixpkgs/issues"
+BUILD_ID="24.05.20240801.0000000"
+ID=nixos
+NAME=NixOS
+PRETTY_NAME="NixOS 24.05 (Uakari)"
+VERSION_ID="24.05"

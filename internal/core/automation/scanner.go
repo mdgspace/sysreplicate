@@ -13,15 +13,24 @@ type SystemDUnit = domain.SystemDUnit
 type Cronjob = domain.Cronjob
 type AutomationData = domain.AutomationData
 
+// Paths the scanners read. They are variables only so tests can point the
+// scanners at a fake tree; production code never changes them.
+var (
+	systemdDir       = domain.SystemdDirPath
+	userCronTemplate = domain.UserCronTemplatePath
+	systemCrontab    = domain.SystemCrontabDefaultPath
+	cronDDir         = domain.CronDDirPath
+)
+
 func (am *AutomationManager) detectSystemDUnits() ([]SystemDUnit, []SystemDUnit, error) {
 	var services []SystemDUnit
 	var timers []SystemDUnit
 
-	if _, err := os.Stat(domain.SystemdDirPath); os.IsNotExist(err) {
-		Log.Warn("SystemD directory %s does not exist, skipping SystemD detection", domain.SystemdDirPath)
+	if _, err := os.Stat(systemdDir); os.IsNotExist(err) {
+		Log.Warn("SystemD directory %s does not exist, skipping SystemD detection", systemdDir)
 		return services, timers, nil
 	}
-	err := filepath.Walk(domain.SystemdDirPath, func(path string, info os.FileInfo, err error) error {
+	err := filepath.Walk(systemdDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -78,7 +87,7 @@ func (am *AutomationManager) detectCronjobs() ([]domain.Cronjob, []domain.Cronjo
 	var userCronjobs []domain.Cronjob
 	var systemCronjobs []domain.Cronjob
 
-	userCronPath := fmt.Sprintf(domain.UserCronTemplatePath, am.username)
+	userCronPath := fmt.Sprintf(userCronTemplate, am.username)
 	if content, err := am.readFileContent(userCronPath); err == nil {
 		lines := strings.Split(content, "\n")
 		var filteredLines []string
@@ -99,10 +108,10 @@ func (am *AutomationManager) detectCronjobs() ([]domain.Cronjob, []domain.Cronjo
 	}
 
 	systemCronPaths := []string{
-		domain.SystemCrontabDefaultPath,
+		systemCrontab,
 	}
 
-	if cronDDir := domain.CronDDirPath; am.dirExists(cronDDir) {
+	if am.dirExists(cronDDir) {
 		if files, err := filepath.Glob(filepath.Join(cronDDir, "*")); err == nil {
 			for _, file := range files {
 				if info, err := os.Stat(file); err == nil && !info.IsDir() {
@@ -125,7 +134,7 @@ func (am *AutomationManager) detectCronjobs() ([]domain.Cronjob, []domain.Cronjo
 
 			if len(filteredLines) > 0 {
 				cronType := "system"
-				if strings.Contains(cronPath, "/etc/cron.d/") {
+				if strings.HasPrefix(cronPath, cronDDir+"/") {
 					cronType = "cron_d"
 				}
 

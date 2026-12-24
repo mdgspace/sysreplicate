@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-23, commit `7adf3cc` on `main`.
+> **Last verified against the code:** 2026-12-24, commit `209ac7c` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -40,7 +40,7 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 | Run | `go run ./cmd/sysreplicate` (Linux only; opens a terminal menu) |
 | Vet | `go vet ./...` |
 | Format changed files | `gofmt -w <files you changed>` |
-| Tests | `go test -race ./...` (there are no tests yet; add them with new code) |
+| Tests | `go test -race ./...` runs unit and integration tests; add `-short` for unit tests only. See [§6.5](#65-tests-mandatory-when-relevant) |
 | Lint, as CI does | `golangci-lint run --new-from-merge-base=origin/main` (golangci-lint v2.16.0, config in `.golangci.yml`) |
 | Vulnerability scan | `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...` |
 
@@ -55,7 +55,7 @@ Do not "fix" something listed under *Intentional limitations* or *Left for later
 
 | Workflow and job | Runs on | Checks |
 |---|---|---|
-| `workflows/ci.yml`, Test | Pull requests, pushes to `main` | `go mod tidy -diff`, `go mod verify`, build (amd64 and arm64), vet, `go test -race`. Runs twice: on the exact `go.mod` version and on the latest stable Go |
+| `workflows/ci.yml`, Test | Pull requests, pushes to `main` | `go mod tidy -diff`, `go mod verify`, build (amd64 and arm64), vet, then unit tests (`-short`) and integration tests (`-run '^TestIntegration'`) as separate steps, both with `-race -shuffle=on`. Runs twice: on the exact `go.mod` version and on the latest stable Go |
 | `workflows/ci.yml`, Lint | Pull requests, pushes to `main` | gofmt on every tracked Go file; golangci-lint v2.16.0 (on Go 1.27.x) on changed lines only |
 | `workflows/govulncheck.yml` | Pull requests, pushes to `main`, weekly, manual | govulncheck v1.11.0 with the latest stable Go |
 | `dependabot.yml` | Monthly, 7-day cooldown | One grouped PR for GitHub Actions, one for Go modules |
@@ -104,6 +104,7 @@ flowchart TD
 | Host access | `internal/platform` | Distro detection and package listing (runs host commands) | May use domain only |
 | Types | `internal/domain` | Structs, paths, shell command strings, scan lists | No I/O, no imports from other internal packages |
 | Helpers | `internal/util` | Levelled logger | No imports from other internal packages |
+| Test helpers | `internal/testutil` | Fake home, fake PATH, file and tarball helpers for tests | Imported only by `_test.go` files |
 
 Keep imports pointing downward as in the diagram. Never import `ui` or `tui` from core code.
 
@@ -140,6 +141,7 @@ The table describes the intended layering. Two places in today's code break it; 
 | | `metadata.go` | `SystemInfo`, `KeyDerivationParams`, `BackupData`, `EncryptedKey`, `Dotfile`, `BackupMetadata` |
 | | `automation.go` | `AutomationData`, `SystemDUnit`, `Cronjob` |
 | `internal/util` | `logging.go` | `Logger` with Debug/Info/Warn/Error levels (used by the automation package) |
+| `internal/testutil` | `testutil.go` | `FakeHome`, `WorkDir`, `FakePATH`, `Umask`, and helpers to write files with exact modes and read or write `.tar.gz` archives |
 
 ### 4.3 Flows
 
@@ -231,7 +233,7 @@ VISION.md Phase 1 replaces this with one `PackageManager` implementation per fam
 
 **Known bugs**
 
-These are real defects, not design choices. Fixes are planned in [VISION Phase 0](docs/vision/VISION.md#phase-0-make-what-exists-correct), except proper different-username support (VISION `RST-07`, Phase 3). The list is not exhaustive: if you find a new one, add a row.
+These are real defects, not design choices. Fixes are planned in [VISION Phase 0](docs/vision/VISION.md#phase-0-make-what-exists-correct), except proper different-username support (VISION `RST-07`, Phase 3). The list is not exhaustive: if you find a new one, add a row, plus a skipped test where practical (see [§6.5](#65-tests-mandatory-when-relevant)). Most rows already have a skipped test that checks the correct behaviour.
 
 | Bug | Where |
 |---|---|
@@ -256,6 +258,10 @@ These are real defects, not design choices. Fixes are planned in [VISION Phase 0
 | Menu 4 (keys only) fails when `dist/` doesn't exist | `internal/ui/backup_integration.go`, `internal/core/backup/key.go` |
 | Pressing `q` in the menu prints "Invalid choice. Please select 1-5." | `internal/ui/orchestrator.go` |
 | The restore banner's date layout is `2006-01-09`, so the day always shows as `09` | `internal/core/backup/restore.go` |
+| `FetchPackages` records error output as package names: it uses `CombinedOutput`, and the `sh -c` pipelines have no `pipefail`, so with `pacman` missing the command still exits 0 and `sh: 1: pacman: not found` becomes a package | `internal/platform/packages.go` |
+| Timers are enabled by their name without `.timer`, so `systemctl enable --now cleanup` starts `cleanup.service` and never enables the timer | `internal/core/automation/restore.go` |
+| The Debian fetch command writes and deletes the fixed files `/tmp/all.txt` and `/tmp/manual.txt`, clobbering existing files and racing in a shared `/tmp` | `internal/domain/constants.go` |
+| Key IDs are the file name plus the path with `/` replaced by `_`, so `/a_b/c` and `/a/b/c` collide and one key is silently dropped | `internal/core/backup/key.go`, `unified_backup.go` |
 
 When you fix one of these, remove its row here in the same PR.
 
@@ -310,7 +316,18 @@ Rules:
 
 When you implement or change a feature that has an ID in `docs/vision/VISION.md`, update its Status cell (⬜, 🟡 or ✅) in the same PR, and list the IDs in the PR description. New ideas that are not in the catalogue get a new row with the next free ID in the right group.
 
-### 6.5 Code style
+### 6.5 Tests (mandatory when relevant)
+
+When you work on a feature or a fix and tests are relevant, write them **in the same PR**. A PR that changes behaviour without a test that would catch it breaking is not finished. Docs-only and formatting-only changes don't need tests.
+
+- **Unit tests** cover one package's logic. Make them table-driven where it fits. Keep larger fixtures, such as os-release files or long recorded command output, in a `testdata/` folder next to the package; a few lines of fake output can stay inline in the test.
+- **Integration tests** cover a flow across packages, such as backup then restore. Name them `TestIntegration...`, put them in `*_integration_test.go` files, and start them with `if testing.Short() { t.Skip("integration test") }`. CI runs unit tests (`-short`) and integration tests (`-run '^TestIntegration'`) as separate steps, both with `-race` and `-shuffle=on`.
+- **Stay hermetic.** Never read the real `~/.ssh`, `~/.gnupg` or home folder, never write outside temporary folders, and use no network or `sudo`. `internal/testutil` provides `FakeHome`, `WorkDir` (generated files go to `dist/` in the current folder) and `FakePATH` (fake commands plus links to only the real tools you name, so host tools can't leak in).
+- **Seams.** Code that reads the host goes through an unexported package variable that tests can replace: `osReleaseFiles` (platform), `systemdDir` and the cron paths (automation), `detectDistro` and `runAutomationBackup` (backup), and `showOptions` (ui). Production code never reassigns them. Use the same pattern for new host access, and restore the old value with `t.Cleanup`.
+- **Known bugs** get a test for the *correct* behaviour that starts with `t.Skip("known bug (AGENTS.md §5): <row>; remove this skip in the PR that fixes it")`. Never assert buggy behaviour as correct. When you fix a bug, remove its skip and its §5 row in the same PR.
+- Go map order is random: check contents rather than order, or sort keys before comparing generated output.
+
+### 6.6 Code style
 
 - Write simple, readable Go. No clever one-liners or deep abstractions; small functions with clear names.
 - Handle edge cases: empty input, missing files, missing commands, permission errors, partial failures.
@@ -320,10 +337,9 @@ When you implement or change a feature that has an ID in `docs/vision/VISION.md`
 - Keep `internal/domain` free of I/O.
 - Check the error from `Close()` on anything you write (files, gzip and tar writers); errcheck enforces this. For a file opened read-only, `defer func() { _ = f.Close() }()` is fine.
 - gosec flags directory modes above 0750 and file modes above 0600. Use the tight mode where you can (always for keys and `~/.ssh`). Where a wider mode is right, such as the install script's 0755, add `//nolint:gosec // <reason>`. Every `//nolint` must name the linter and give a reason (nolintlint).
-- New code comes with `_test.go` table tests. Test parsers against recorded command output in a `testdata/` folder next to the package. Sort map keys before comparing generated output.
 - Comment only where the intent isn't obvious from the code.
 
-### 6.6 Commits and pull requests
+### 6.7 Commits and pull requests
 
 - Commit subjects use Conventional Commits without a scope: `<type>: <Message>`, with the first letter after the colon capitalised. Example: `fix: Skip wants symlinks when scanning systemd units`. Older commits in the history use scopes such as `docs(readme):`; don't copy them.
 - Allowed types: `feat`, `fix`, `refactor`, `docs`, `style`, `test`, `chore`, `perf`, `build`, `ci`.

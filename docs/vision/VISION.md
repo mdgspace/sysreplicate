@@ -473,7 +473,7 @@ Each run writes a structured log to `~/.local/state/sysreplicate/`. Every failur
 - SSH and GPG keys encrypted with an Argon2id-derived key and AES-GCM.
 - Detection of 9 distro families from os-release.
 - Arch package capture works. The other package commands, restore targeting the source distro, automation backup, `~/.config`, the GPG public keyring and plain-text secrets are known problems, listed in Phase 0.
-- No tests yet. CI (build, vet, lint on changed code, govulncheck) was added in December 2026.
+- Unit and integration tests, and CI that runs them along with build, vet, lint and govulncheck, were added in December 2026.
 
 ### 10.2 Other tools
 
@@ -513,7 +513,11 @@ Small, independent fixes. No design decisions needed.
 | Create `dist/` for keys-only backups; don't print an error when the user quits; fix the restore banner's date format | — | `internal/ui/`, `internal/core/backup/` |
 | Leave Flatpak and snapd out of the install script when the old system didn't use them | — | `internal/platform/packages.go`, `internal/core/generator/scripts.go` |
 | Skip masked units (symlinks to `/dev/null`) when collecting custom units | ETC-01 | `internal/core/automation/automation.go` |
-| First tests: distro detection and each package parser | — | new `*_test.go` files |
+| Read package lists from stdout only, and fail when a fetch command fails | — | `internal/platform/packages.go` |
+| Stop the Debian fetch command from writing fixed files in `/tmp` | PKG-01 | `internal/domain/constants.go` |
+| Enable timers by their full unit name | ETC-01 | `internal/core/automation/restore.go` |
+| Give each backed-up key a unique ID | — | `internal/core/backup/key.go`, `unified_backup.go` |
+| Tests for each package parser against recorded output (distro detection, encryption, backup, restore and script generation are already covered) | — | `internal/platform/` |
 
 Already in place and kept as they are: ARC-01, CFG-01, SEC-06.
 

@@ -15,7 +15,7 @@ Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Wind
 - Restore puts keys and config files back, then **writes a shell script** for packages. It does not install packages for you.
 - Linux flavours are grouped into **9 families** (Debian-like, Arch-like, and so on) so Ubuntu and Mint both use `apt`.
 - Generated files go to `dist/` in the folder you run it from (gitignored in this repo). Restore overwrites files in your home folder after a single `y`.
-- **27** Go files. No tests yet. CI builds, vets, tests and lints every pull request and runs govulncheck.
+- **28** Go source files and **17** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
 
 ## Table of contents
 
@@ -182,7 +182,7 @@ No settings by environment variable; the code only reads `$HOME` and `$USER`. Pa
 
 **Dotfiles scanned:** `~/.bashrc`, `~/.zshrc`, `~/.vimrc`, `~/.config`, `~/.bash_history`, `~/.zsh_history`, `~/.gitconfig`, `~/.profile`, `~/.npmrc`. Directories are not walked; binary files are left out of the full backup (the dotfiles-only tarball still includes them).
 
-**Keys scanned:** files under `~/.ssh/`, `~/.gnupg/` and any extra paths whose names look like keys: `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `*.pub`, `*.pem`, `*.key`, `config`, `known_hosts`, `authorized_keys` and old GnuPG names. A private key with another name, such as `~/.ssh/github`, is skipped. Modern GnuPG’s private keys (`private-keys-v1.d/*.key`) are picked up, but its public keyring (`pubring.kbx`) is not — see [§12.3](#123-backup-the-gpg-layout-people-actually-use).
+**Keys scanned:** files under `~/.ssh/`, `~/.gnupg/` and any extra paths whose names look like keys: `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `*.pub`, `*.pem`, `*.key`, `config`, `known_hosts`, `authorized_keys` and old GnuPG names. A private key with another name, such as `~/.ssh/github`, is skipped. Modern GnuPG’s private keys (`private-keys-v1.d/*.key`) are picked up, but its public keyring (`pubring.kbx`) is not — see [§12.2](#122-backup-the-gpg-layout-people-actually-use).
 
 ## 6. Directory tree
 
@@ -197,6 +197,7 @@ internal/
   platform/                  # distro + packages
   domain/                    # constants + structs
   util/logging.go
+  testutil/                  # test helpers: fake home, fake PATH
 docs/
   vision/VISION.md           # long-term plan, every feature with an ID
   context/                   # per-feature design notes (TEMPLATE.md)
@@ -204,7 +205,7 @@ AGENTS.md                    # architecture and rules for contributors and AI ag
 .github/                     # CI workflows + Dependabot
 ```
 
-27 Go files. No tests, Docker, or LICENSE on `main`.
+28 Go source files and 17 test files. No Docker or LICENSE on `main`.
 
 ## 7. Interfaces
 
@@ -249,13 +250,16 @@ Flatpak and Snap lists are always written, empty when the program is missing. Th
 
 ## 9. Testing
 
-There are no `*_test.go` files yet. CI (`.github/workflows/`) builds, vets and runs `go test -race ./...` on every pull request, so new tests run automatically.
+Unit tests sit next to the code in `*_test.go` files; integration tests, such as a full backup and restore, are in `*_integration_test.go`. They never touch your real home folder or system: each test uses temporary folders, a fake `$HOME` and fake package managers.
 
 ```bash
-go build -o dist/sysreplicate ./cmd/sysreplicate
+go test ./...          # unit and integration tests
+go test -short ./...   # unit tests only
 ```
 
-On Linux, run the binary and try a backup on a disposable machine. Planned tests: [§12.2](#122-put-the-lock-and-the-family-map-under-test).
+CI runs both on every pull request, with the race detector on and the tests in random order. Known bugs have skipped tests that check the correct behaviour; the PR that fixes a bug removes its skip.
+
+To try the program itself, build it with `go build -o dist/sysreplicate ./cmd/sysreplicate` and run a backup on a disposable machine.
 
 ## 10. Further reading
 
@@ -292,6 +296,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #34 | Every Go file gofmt-formatted; CI checks formatting on every Go file |
 | PR #33 | `AGENTS.md`, the long-term vision doc and the feature context template |
 | PR #32 | Dependency updates (Bubble Tea, Lip Gloss, `golang.org/x/crypto`); Go 1.26 minimum |
 | PR #31 | CI: build, vet, tests, lint on changed code, govulncheck; Dependabot |
@@ -311,15 +316,7 @@ What can still be built **in this repository**.
 
 **Done when.** After menu 2, running the script can copy services without a manual `tar -xzf`.
 
-### 12.2 Put the lock and the family map under test
-
-**Why now.** Zero tests. Easy to break “wrong passphrase decrypts” or “Mint is Debian-like” (`encrypt.go`, `distro.go`).
-
-**What would land.** Table tests for `encrypt.go` and `distro.go`. CI already runs `go test` on every pull request.
-
-**Done when.** A bad fingerprint is rejected in a test, and a small table of distro IDs is checked on every PR.
-
-### 12.3 Backup the GPG layout people actually use
+### 12.2 Backup the GPG layout people actually use
 
 **Why now.** The scanner matches old GnuPG names (`pubring.gpg`, `secring.gpg`) and any `*.key` file, so modern private keys in `private-keys-v1.d/` are picked up. Nothing matches the public keyring (`pubring.kbx`, or `public-keys.d/pubring.db` with keyboxd) (`internal/domain/constants.go`, `search.go`). `~/.config` is listed but not walked.
 
@@ -327,7 +324,7 @@ What can still be built **in this repository**.
 
 **Done when.** A default GnuPG 2.4 home restores with its public keys and trust, not just the private key files.
 
-### 12.4 Hide the passphrase; restore the smaller archives
+### 12.3 Hide the passphrase; restore the smaller archives
 
 **Why now.** Passphrases echo (`internal/ui/backup_integration.go`). Menu 2 only understands a full backup, not key-only or dotfile-only tarballs.
 
@@ -349,7 +346,7 @@ What can still be built **in this repository**.
 
 **Empty `~/.config` after restore?** It was never packed as a tree.
 
-**GPG public keys missing?** Private key files are picked up, but the modern public keyring isn’t. See [§12.3](#123-backup-the-gpg-layout-people-actually-use).
+**GPG public keys missing?** Private key files are picked up, but the modern public keyring isn’t. See [§12.2](#122-backup-the-gpg-layout-people-actually-use).
 
 **Is the encryption key in the tarball?** No. Only salt and settings. The key is rebuilt from your passphrase.
 

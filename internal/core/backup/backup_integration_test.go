@@ -1,0 +1,608 @@
+package backup
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mdgspace/sysreplicate/internal/core/automation"
+	"github.com/mdgspace/sysreplicate/internal/domain"
+	"github.com/mdgspace/sysreplicate/internal/testutil"
+)
+
+const passphrase = "correct horse battery staple"
+
+// homeFile is a file in the fake home that a backup must bring back unchanged.
+type homeFile struct {
+	rel     string
+	content string
+	mode    os.FileMode
+	keyType string // for keys: "ssh", "gpg" or "custom"
+}
+
+// The secrets all contain TOP-SECRET, so a test can check none leaks in plain text.
+var (
+	fixtureKeys = []homeFile{
+		{".ssh/id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----\nTOP-SECRET-SSH\n-----END OPENSSH PRIVATE KEY-----\n", 0o600, "ssh"},
+		{".ssh/id_ed25519.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 alice@old-laptop\n", 0o644, "ssh"},
+		{".ssh/config", "Host github.com\n  IdentityFile ~/.ssh/id_ed25519\n", 0o600, "ssh"},
+		{".ssh/known_hosts", "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5\n", 0o644, "ssh"},
+		{".gnupg/gpg.conf", "use-agent\n", 0o600, "gpg"},
+		{".gnupg/private-keys-v1.d/0123456789ABCDEF.key", "TOP-SECRET-GPG\x00\x01\x02", 0o600, "gpg"},
+		{"work-keys/server.pem", "-----BEGIN PRIVATE KEY-----\nTOP-SECRET-PEM\n", 0o600, "custom"},
+	}
+	fixtureDotfiles = []homeFile{
+		{".bashrc", "export EDITOR=vim\nalias ll='ls -l'\n", 0o644, ""},
+		{".gitconfig", "[user]\n\tname = Alice\n", 0o644, ""},
+		{".vimrc", "set number\n", 0o600, ""},
+	}
+)
+
+// customKeyPaths is what the user types at the "extra key locations" prompt.
+var customKeyPaths = []string{"~/work-keys"}
+
+func fixtureAutomation() *domain.AutomationData {
+	return &domain.AutomationData{
+		SystemDServices: []domain.SystemDUnit{{
+			Name: "backup.service", Path: "/etc/systemd/system/backup.service",
+			Content: "[Service]\nExecStart=/usr/local/bin/backup\n", UnitType: "service",
+		}},
+		SystemDTimers: []domain.SystemDUnit{},
+		UserCronjobs: []domain.Cronjob{{
+			Path: "/var/spool/cron/crontabs/alice", Content: "0 * * * * echo hi\n", Type: "user",
+		}},
+		SystemCronjobs: []domain.Cronjob{},
+	}
+}
+
+// Fake package managers for an Arch host with Flatpak and Snap installed.
+var fakePackageManagers = map[string]string{
+	"pacman": `#!/bin/sh
+case "$1" in
+  -Qen) printf 'base 3-2\nvim 9.1.0-1\n' ;;
+  -Qem) printf 'visual-studio-code-bin 1.92.0-1\n' ;;
+esac
+`,
+	"flatpak": "#!/bin/sh\nprintf 'flathub\\torg.mozilla.firefox\\n'\n",
+	"snap":    "#!/bin/sh\nprintf 'Name Version Rev Tracking Publisher Notes\\nfirefox 129.0 4650 latest/stable mozilla -\\n'\n",
+}
+
+var wantPackages = map[string][]string{
+	"official_packages": {"base", "vim"},
+	"yay_packages":      {"visual-studio-code-bin"},
+	"flatpak_packages":  {"flathub\torg.mozilla.firefox"},
+	"snap_packages":     {"firefox"},
+}
+
+// stubHostSteps replaces the backup steps that read the host: distro detection
+// reports Manjaro, and automation detection returns data.
+func stubHostSteps(t *testing.T, data *domain.AutomationData) {
+	t.Helper()
+	savedDetect, savedAutomation := detectDistro, runAutomationBackup
+	detectDistro = func() (string, string) { return "manjaro", "arch" }
+	runAutomationBackup = func(_ *UnifiedBackupManager, backupData *UnifiedBackupData) error {
+		if err := automation.NewAutomationManager().ValidateAutomationData(data); err != nil {
+			return err
+		}
+		backupData.Automation = data
+		return nil
+	}
+	t.Cleanup(func() { detectDistro, runAutomationBackup = savedDetect, savedAutomation })
+}
+
+func writeHomeFiles(t *testing.T, home string, files []homeFile) {
+	t.Helper()
+	for _, f := range files {
+		testutil.WriteFile(t, filepath.Join(home, f.rel), f.content, f.mode)
+	}
+}
+
+// writeFixtureHome fills home with keys and dotfiles, plus a file in ~/.ssh
+// that isn't a key, a binary shell history and a file under ~/.config (not
+// backed up today because of a known bug).
+func writeFixtureHome(t *testing.T, home string) {
+	t.Helper()
+	writeHomeFiles(t, home, fixtureKeys)
+	writeHomeFiles(t, home, fixtureDotfiles)
+	testutil.WriteFile(t, filepath.Join(home, ".ssh", "notes.txt"), "not a key\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".zsh_history"), ": 1700000000:0;ls\x00", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".config", "nvim", "init.lua"), "vim.o.number = true\n", 0o600)
+}
+
+// setupBackupHost makes a hermetic machine for a unified backup: a fake home
+// and working folder, a fixed umask, fake package managers and stubbed host
+// steps. It returns the home folder.
+func setupBackupHost(t *testing.T) string {
+	t.Helper()
+	testutil.Umask(t, 0o022)
+	home := testutil.FakeHome(t)
+	testutil.WorkDir(t)
+	t.Setenv("USER", "alice")
+	testutil.FakePATH(t, fakePackageManagers, "sh", "cut", "awk", "true")
+	stubHostSteps(t, fixtureAutomation())
+	writeFixtureHome(t, home)
+	return home
+}
+
+// onlyFile returns the one file matching pattern, failing if there are more or none.
+func onlyFile(t *testing.T, pattern string) string {
+	t.Helper()
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 1 {
+		t.Fatalf("want exactly one %s, found %q", pattern, matches)
+	}
+	abs, err := filepath.Abs(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
+// createUnifiedBackup runs a full backup and returns the tarball's path.
+func createUnifiedBackup(t *testing.T) string {
+	t.Helper()
+	if err := NewUnifiedBackupManager().CreateUnifiedBackup(customKeyPaths, passphrase); err != nil {
+		t.Fatalf("CreateUnifiedBackup: %v", err)
+	}
+	return onlyFile(t, "dist/unified-backup-*.tar.gz")
+}
+
+// wipeHome deletes everything a restore should bring back, like a fresh install.
+func wipeHome(t *testing.T, home string) {
+	t.Helper()
+	for _, rel := range []string{".ssh", ".gnupg", "work-keys", ".bashrc", ".gitconfig", ".vimrc"} {
+		if err := os.RemoveAll(filepath.Join(home, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertRestored(t *testing.T, home string, files []homeFile) {
+	t.Helper()
+	for _, f := range files {
+		path := filepath.Join(home, f.rel)
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Errorf("%s not restored: %v", f.rel, err)
+			continue
+		}
+		if got := testutil.ReadFile(t, path); got != f.content {
+			t.Errorf("%s restored as %q, want %q", f.rel, got, f.content)
+		}
+		if info.Mode() != f.mode {
+			t.Errorf("%s restored with mode %v, want %v", f.rel, info.Mode(), f.mode)
+		}
+	}
+}
+
+func assertMissing(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s exists (err %v), want it missing", path, err)
+		}
+	}
+}
+
+func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	home := setupBackupHost(t)
+	tarball := createUnifiedBackup(t)
+
+	entries := testutil.TarEntryMap(t, tarball)
+	jsonBody := entries["unified_backup.json"].Body
+	if entries["integrity.hash"].Body != hashOf(t, jsonBody) {
+		t.Errorf("integrity.hash = %q, want the SHA-256 of unified_backup.json", entries["integrity.hash"].Body)
+	}
+	if strings.Contains(jsonBody, "TOP-SECRET") {
+		t.Error("unified_backup.json holds a key in plain text")
+	}
+
+	var data UnifiedBackupData
+	if err := json.Unmarshal([]byte(jsonBody), &data); err != nil {
+		t.Fatalf("unified_backup.json doesn't parse: %v", err)
+	}
+	t.Run("archive contents", func(t *testing.T) {
+		if data.Distro != "manjaro" || data.BaseDistro != "arch" {
+			t.Errorf("distro = (%q, %q), want (manjaro, arch)", data.Distro, data.BaseDistro)
+		}
+		if data.SystemInfo.Username != "alice" || data.SystemInfo.OS != "linux" {
+			t.Errorf("system info = %+v", data.SystemInfo)
+		}
+		if !reflect.DeepEqual(data.Packages, wantPackages) {
+			t.Errorf("packages = %q, want %q", data.Packages, wantPackages)
+		}
+		if !reflect.DeepEqual(data.Automation, fixtureAutomation()) {
+			t.Errorf("automation = %+v, want %+v", data.Automation, fixtureAutomation())
+		}
+
+		key := DeriveKey(passphrase, data.KeyDerivationParams)
+		byPath := make(map[string]domain.EncryptedKey)
+		for _, encrypted := range data.EncryptedKeys {
+			byPath[encrypted.OriginalPath] = encrypted
+		}
+		if len(byPath) != len(fixtureKeys) {
+			t.Errorf("archive holds %d keys, want %d", len(byPath), len(fixtureKeys))
+		}
+		for _, f := range fixtureKeys {
+			encrypted, ok := byPath[filepath.Join(home, f.rel)]
+			if !ok {
+				t.Errorf("%s not in the archive", f.rel)
+				continue
+			}
+			plain, err := (&RestoreManager{}).decryptData(encrypted.EncryptedData, &EncryptionConfig{Key: key})
+			if err != nil || string(plain) != f.content {
+				t.Errorf("%s decrypts to (%q, %v), want %q", f.rel, plain, err, f.content)
+			}
+			if encrypted.KeyType != f.keyType || os.FileMode(encrypted.Permissions) != f.mode {
+				t.Errorf("%s recorded as type %q mode %v, want %q %v",
+					f.rel, encrypted.KeyType, os.FileMode(encrypted.Permissions), f.keyType, f.mode)
+			}
+		}
+
+		for _, f := range fixtureDotfiles {
+			entry, ok := entries["dotfiles/"+f.rel]
+			if !ok || entry.Body != f.content || entry.Mode != int64(f.mode) {
+				t.Errorf("dotfiles/%s = %+v, want %q mode %o", f.rel, entry, f.content, f.mode)
+			}
+		}
+		// Documented in AGENTS.md §4.2: binary dotfiles are left out of the full backup.
+		if _, ok := entries["dotfiles/.zsh_history"]; ok {
+			t.Error("binary .zsh_history is in the full backup")
+		}
+
+		automationFiles := map[string]string{
+			"automation/systemd/backup.service": fixtureAutomation().SystemDServices[0].Content,
+			"automation/cron/alice":             fixtureAutomation().UserCronjobs[0].Content,
+		}
+		for name, content := range automationFiles {
+			if entries[name].Body != content {
+				t.Errorf("%s = %q, want %q", name, entries[name].Body, content)
+			}
+		}
+	})
+
+	wipeHome(t, home)
+	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase); err != nil {
+		t.Fatalf("RestoreFromBackup: %v", err)
+	}
+
+	t.Run("keys and dotfiles restored", func(t *testing.T) {
+		assertRestored(t, home, fixtureKeys)
+		assertRestored(t, home, fixtureDotfiles)
+	})
+
+	t.Run("install script", func(t *testing.T) {
+		lines := strings.Split(testutil.ReadFile(t, domain.RestoreScriptPath), "\n")
+		for _, want := range []string{
+			"#!/bin/bash",
+			"sudo pacman -S --noconfirm base || true",
+			"sudo pacman -S --noconfirm vim || true",
+			"yay -S --noconfirm visual-studio-code-bin || true",
+			"sudo flatpak install --noninteractive flathub\torg.mozilla.firefox || true",
+			"sudo snap install firefox || true",
+			"sudo systemctl daemon-reload",
+			"sudo systemctl enable --now backup || true",
+		} {
+			if !slices.Contains(lines, want) {
+				t.Errorf("install script has no line %q:\n%s", want, strings.Join(lines, "\n"))
+			}
+		}
+	})
+}
+
+func TestIntegrationRestoreRejectsTamperedBackup(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	home := setupBackupHost(t)
+	tarball := createUnifiedBackup(t)
+	wipeHome(t, home)
+
+	entries := testutil.ReadTarGz(t, tarball)
+	tamperedJSON := false
+	for i, entry := range entries {
+		if entry.Name == "unified_backup.json" && strings.Count(entry.Body, `"distro": "manjaro"`) == 1 {
+			entries[i].Body = strings.Replace(entry.Body, `"distro": "manjaro"`, `"distro": "evilos"`, 1)
+			tamperedJSON = true
+		}
+	}
+	if !tamperedJSON {
+		t.Fatal(`unified_backup.json has no single "distro": "manjaro" to tamper with`)
+	}
+	tampered := filepath.Join(t.TempDir(), "tampered.tar.gz")
+	testutil.WriteTarGz(t, tampered, entries)
+
+	err := NewRestoreManager().RestoreFromBackup(tampered, passphrase)
+	if err == nil || !strings.Contains(err.Error(), "integrity check failed") {
+		t.Fatalf("RestoreFromBackup(tampered) error = %v, want an integrity error", err)
+	}
+	assertMissing(t,
+		filepath.Join(home, ".bashrc"),
+		filepath.Join(home, ".ssh", "id_ed25519"),
+		domain.RestoreScriptPath,
+	)
+}
+
+func TestIntegrationRestoreWrongPassphrase(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	t.Skip(`known bug (AGENTS.md §5): A wrong passphrase still overwrites dotfiles and prints "completed successfully"; "Keys restored" shows the number of keys in the archive, not the number restored, and "Dotfiles restored" counts every scanned entry, including ~/.config and binary files; remove this skip in the PR that fixes it`)
+
+	home := setupBackupHost(t)
+	tarball := createUnifiedBackup(t)
+	bashrc := filepath.Join(home, ".bashrc")
+	testutil.WriteFile(t, bashrc, "# set up on the new machine\n", 0o644)
+
+	if err := NewRestoreManager().RestoreFromBackup(tarball, "wrong passphrase"); err == nil {
+		t.Error("restore with the wrong passphrase reported success")
+	}
+	if got := testutil.ReadFile(t, bashrc); got != "# set up on the new machine\n" {
+		t.Errorf("restore with the wrong passphrase overwrote .bashrc with %q", got)
+	}
+}
+
+func TestIntegrationRestoreKeyFolderModes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	t.Skip("known bug (AGENTS.md §5): ~/.ssh and ~/.gnupg are created with mode 0755 on restore; remove this skip in the PR that fixes it")
+
+	home := setupBackupHost(t)
+	tarball := createUnifiedBackup(t)
+	wipeHome(t, home)
+	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase); err != nil {
+		t.Fatalf("RestoreFromBackup: %v", err)
+	}
+	for _, dir := range []string{".ssh", ".gnupg"} {
+		info, err := os.Stat(filepath.Join(home, dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o700 {
+			t.Errorf("~/%s restored with mode %v, want 0700", dir, info.Mode().Perm())
+		}
+	}
+}
+
+func TestIntegrationRestoreRejectsPathsOutsideHome(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	t.Skip("known bug (AGENTS.md §5): Tar entries under dotfiles/ are not checked for .., so a crafted archive can write outside $HOME; the unkeyed hash doesn't prevent this; remove this skip in the PR that fixes it")
+
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	testutil.WorkDir(t)
+
+	payload, err := json.Marshal(&UnifiedBackupData{BaseDistro: "arch", KeyDerivationParams: testParams()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crafted := filepath.Join(t.TempDir(), "crafted.tar.gz")
+	testutil.WriteTarGz(t, crafted, []testutil.TarEntry{
+		{Name: "integrity.hash", Body: hashOf(t, string(payload))},
+		{Name: "unified_backup.json", Body: string(payload)},
+		{Name: "dotfiles/../escaped.txt", Mode: 0o644, Body: "written outside $HOME"},
+	})
+
+	_ = NewRestoreManager().RestoreFromBackup(crafted, passphrase)
+	assertMissing(t, filepath.Join(root, "escaped.txt"))
+}
+
+func TestIntegrationRestoreUnpacksAutomationFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	t.Skip("known bug (AGENTS.md §5): Automation files are never unpacked on restore, so the script's sudo cp lines fail; remove this skip in the PR that fixes it")
+
+	home := setupBackupHost(t)
+	tarball := createUnifiedBackup(t)
+	wipeHome(t, home)
+	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase); err != nil {
+		t.Fatalf("RestoreFromBackup: %v", err)
+	}
+
+	// The restore tells the user to run the script from the current folder.
+	for _, line := range strings.Split(testutil.ReadFile(t, domain.RestoreScriptPath), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 4 && fields[0] == "sudo" && fields[1] == "cp" {
+			if _, err := os.Stat(fields[2]); err != nil {
+				t.Errorf("script copies %s, which the restore didn't unpack: %v", fields[2], err)
+			}
+		}
+	}
+}
+
+func TestIntegrationRestoreKeysIntoNewHome(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	t.Skip("known bug (AGENTS.md §5): Keys are restored to the old machine's absolute paths (such as /home/olduser/.ssh/...), while dotfiles go to the new $HOME; a different username breaks key restore; remove this skip in the PR that fixes it")
+
+	setupBackupHost(t)
+	tarball := createUnifiedBackup(t)
+	newHome := testutil.FakeHome(t)
+
+	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase); err != nil {
+		t.Fatalf("RestoreFromBackup: %v", err)
+	}
+	assertRestored(t, newHome, fixtureKeys)
+	assertRestored(t, newHome, fixtureDotfiles)
+}
+
+// setupKeysHost makes a hermetic machine for the keys-only and dotfiles-only
+// backups, which don't detect the distro or run any host command.
+func setupKeysHost(t *testing.T, makeDist bool) string {
+	t.Helper()
+	testutil.Umask(t, 0o022)
+	home := testutil.FakeHome(t)
+	testutil.WorkDir(t)
+	t.Setenv("USER", "alice")
+	writeFixtureHome(t, home)
+	if makeDist {
+		if err := os.Mkdir("dist", 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return home
+}
+
+func TestIntegrationKeysOnlyBackup(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	home := setupKeysHost(t, true)
+
+	if err := NewBackupManager().CreateBackup(customKeyPaths, passphrase); err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	entries := testutil.ReadTarGz(t, onlyFile(t, "dist/key-backup-*.tar.gz"))
+	if len(entries) != 2 || entries[0].Name != "integrity.hash" || entries[1].Name != "backup.json" {
+		t.Fatalf("archive entries = %+v, want integrity.hash then backup.json", entries)
+	}
+	if entries[0].Body != hashOf(t, entries[1].Body) {
+		t.Error("integrity.hash doesn't match backup.json")
+	}
+	if strings.Contains(entries[1].Body, "TOP-SECRET") {
+		t.Error("backup.json holds a key in plain text")
+	}
+
+	var data domain.BackupData
+	if err := json.Unmarshal([]byte(entries[1].Body), &data); err != nil {
+		t.Fatalf("backup.json doesn't parse: %v", err)
+	}
+	if data.SystemInfo.Username != "alice" || data.KeyDerivationParams == nil {
+		t.Fatalf("backup.json = %+v", data)
+	}
+
+	key := &EncryptionConfig{Key: DeriveKey(passphrase, data.KeyDerivationParams)}
+	wrongKey := &EncryptionConfig{Key: DeriveKey("wrong passphrase", data.KeyDerivationParams)}
+	byPath := make(map[string]domain.EncryptedKey)
+	for _, encrypted := range data.EncryptedKeys {
+		byPath[encrypted.OriginalPath] = encrypted
+	}
+	if len(byPath) != len(fixtureKeys) {
+		t.Errorf("archive holds %d keys, want %d", len(byPath), len(fixtureKeys))
+	}
+	rm := &RestoreManager{}
+	for _, f := range fixtureKeys {
+		encrypted, ok := byPath[filepath.Join(home, f.rel)]
+		if !ok {
+			t.Errorf("%s not in the archive", f.rel)
+			continue
+		}
+		plain, err := rm.decryptData(encrypted.EncryptedData, key)
+		if err != nil || string(plain) != f.content {
+			t.Errorf("%s decrypts to (%q, %v), want %q", f.rel, plain, err, f.content)
+		}
+		if _, err := rm.decryptData(encrypted.EncryptedData, wrongKey); err == nil {
+			t.Errorf("%s decrypts with the wrong passphrase", f.rel)
+		}
+		if encrypted.KeyType != f.keyType {
+			t.Errorf("%s has type %q, want %q", f.rel, encrypted.KeyType, f.keyType)
+		}
+	}
+}
+
+func TestIntegrationKeysOnlyBackupNoKeys(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	testutil.FakeHome(t)
+	testutil.WorkDir(t)
+	if err := os.Mkdir("dist", 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := NewBackupManager().CreateBackup(nil, passphrase); err != nil {
+		t.Fatalf("CreateBackup with no keys: %v", err)
+	}
+	if matches, _ := filepath.Glob("dist/*"); len(matches) != 0 {
+		t.Errorf("CreateBackup with no keys wrote %q", matches)
+	}
+}
+
+func TestIntegrationKeysOnlyBackupWithoutDist(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	t.Skip("known bug (AGENTS.md §5): Menu 4 (keys only) fails when dist/ doesn't exist; remove this skip in the PR that fixes it")
+
+	setupKeysHost(t, false)
+	if err := NewBackupManager().CreateBackup(customKeyPaths, passphrase); err != nil {
+		t.Fatalf("CreateBackup without dist/: %v", err)
+	}
+	onlyFile(t, "dist/key-backup-*.tar.gz")
+}
+
+func TestIntegrationDotfilesOnlyBackup(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	setupKeysHost(t, true)
+
+	if err := NewDotfileBackupManager().CreateDotfileBackup(domain.DotfileOutputPath); err != nil {
+		t.Fatalf("CreateDotfileBackup: %v", err)
+	}
+	entries := testutil.ReadTarGz(t, domain.DotfileOutputPath)
+
+	// backup.json first, then the files in domain.DotfilePaths order, at their
+	// $HOME-relative paths with no dotfiles/ prefix and no hash. Binary files
+	// are included; folders are not. Files under ~/.config are ignored: leaving
+	// them out is a known bug.
+	var names []string
+	for _, entry := range entries {
+		if !isInsideConfig(entry.Name) {
+			names = append(names, entry.Name)
+		}
+	}
+	wantNames := []string{"backup.json", ".bashrc", ".vimrc", ".zsh_history", ".gitconfig"}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("entries = %q, want %q", names, wantNames)
+	}
+	byName := testutil.TarEntryMap(t, domain.DotfileOutputPath)
+	for _, f := range fixtureDotfiles {
+		if byName[f.rel].Body != f.content || byName[f.rel].Mode != int64(f.mode) {
+			t.Errorf("%s = %+v, want %q mode %o", f.rel, byName[f.rel], f.content, f.mode)
+		}
+	}
+	if byName[".zsh_history"].Body != ": 1700000000:0;ls\x00" {
+		t.Errorf(".zsh_history = %q", byName[".zsh_history"].Body)
+	}
+
+	var meta domain.BackupMetadata
+	if err := json.Unmarshal([]byte(byName["backup.json"].Body), &meta); err != nil {
+		t.Fatalf("backup.json doesn't parse: %v", err)
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var regularFiles []string
+	for _, f := range meta.Files {
+		if !f.IsDir && !isInsideConfig(f.RealPath) {
+			regularFiles = append(regularFiles, f.RealPath)
+		}
+	}
+	wantFiles := []string{".bashrc", ".vimrc", ".zsh_history", ".gitconfig"}
+	if meta.Hostname != hostname || !slices.Equal(regularFiles, wantFiles) {
+		t.Errorf("backup.json has hostname %q and files %q, want %q and %q",
+			meta.Hostname, regularFiles, hostname, wantFiles)
+	}
+}
