@@ -1,66 +1,117 @@
 package backup
 
 import (
-	"io/fs"
+	"net"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
-	"time"
 
 	"github.com/mdgspace/sysreplicate/internal/testutil"
 )
 
-// nameInfo is an fs.FileInfo that only knows its name, which is all isKeyFile reads.
-type nameInfo string
-
-func (n nameInfo) Name() string       { return string(n) }
-func (n nameInfo) Size() int64        { return 0 }
-func (n nameInfo) Mode() fs.FileMode  { return 0o600 }
-func (n nameInfo) ModTime() time.Time { return time.Time{} }
-func (n nameInfo) IsDir() bool        { return false }
-func (n nameInfo) Sys() any           { return nil }
-
-func TestIsKeyFile(t *testing.T) {
-	tests := []struct {
-		name     string
-		want     bool
-		knownBug string
-	}{
-		{"id_rsa", true, ""},
-		{"id_dsa", true, ""},
-		{"id_ecdsa", true, ""},
-		{"id_ed25519", true, ""},
-		{"id_ed25519.pub", true, ""},
-		{"id_ed25519_sk", true, ""},
-		{"authorized_keys", true, ""},
-		{"known_hosts", true, ""},
-		{"known_hosts.old", true, ""},
-		{"config", true, ""},
-		{"pubring.gpg", true, ""},
-		{"secring.gpg", true, ""},
-		{"trustdb.gpg", true, ""},
-		{"gpg.conf", true, ""},
-		{"gpg-agent.conf", true, ""},
-		{"server.pem", true, ""},
-		{"tls.key", true, ""},
-		{"0123456789ABCDEF.key", true, ""}, // ~/.gnupg/private-keys-v1.d
-		{"deploy.pub", true, ""},
-		{"notes.txt", false, ""},
-		{"environment", false, ""},
-		{"random_seed", false, ""},
-		{"S.gpg-agent", false, ""},
-		{"pubring.kbx", true, "The GPG public keyring (pubring.kbx, public-keys.d/pubring.db) is not matched"},
-		{"pubring.db", true, "The GPG public keyring (pubring.kbx, public-keys.d/pubring.db) is not matched"},
+// keyFolder fills a folder with every kind of file a real ~/.ssh or ~/.gnupg can
+// hold. It returns the folder and, sorted, the files a backup must take from it.
+func keyFolder(t *testing.T) (string, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	keep := []string{
+		"id_ed25519", "id_ed25519.pub", "github", "github.pub", "config", "config.d/work",
+		"known_hosts", "authorized_keys", "allowed_signers", "notes.txt",
+		"pubring.kbx", "public-keys.d/pubring.db", "trustdb.gpg", "sshcontrol", "common.conf",
+		"private-keys-v1.d/0123456789ABCDEF.key", "openpgp-revocs.d/0123456789ABCDEF.rev",
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.knownBug != "" {
-				t.Skip("known bug (AGENTS.md §5): " + tt.knownBug + "; remove this skip in the PR that fixes it")
-			}
-			if got := isKeyFile("/any/dir/"+tt.name, nameInfo(tt.name)); got != tt.want {
-				t.Errorf("isKeyFile(%q) = %v, want %v", tt.name, got, tt.want)
-			}
-		})
+	for _, name := range keep {
+		testutil.WriteFile(t, filepath.Join(dir, name), "data", 0o600)
+	}
+	for _, name := range []string{"random_seed", "pubring.kbx.lock", "public-keys.d/.#lk0x00005611.laptop.4242"} {
+		testutil.WriteFile(t, filepath.Join(dir, name), "runtime", 0o600)
+	}
+
+	sharedConfig := filepath.Join(t.TempDir(), "shared_config")
+	testutil.WriteFile(t, sharedConfig, "Host *\n", 0o600)
+	linkedFolder := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(linkedFolder, "id_rsa"), "folder linked in by a dotfile manager", 0o600)
+	links := map[string]string{
+		"linked_config":     sharedConfig,
+		"linked_folder":     linkedFolder,
+		"broken_link":       filepath.Join(dir, "missing"),
+		"loop":              dir,
+		"config.d.again":    filepath.Join(dir, "config.d"),
+		"private-keys-link": "private-keys-v1.d",
+	}
+	for name, target := range links {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep = append(keep, "linked_config", "linked_folder/id_rsa")
+
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if listener, err := net.Listen("unix", filepath.Join(dir, "S.gpg-agent")); err != nil {
+		t.Logf("no socket in the fixture: %v", err)
+	} else {
+		t.Cleanup(func() { _ = listener.Close() })
+	}
+
+	var want []string
+	for _, name := range keep {
+		want = append(want, filepath.Join(dir, name))
+	}
+	slices.Sort(want)
+	return dir, want
+}
+
+func TestDiscoverKeyFiles(t *testing.T) {
+	dir, want := keyFolder(t)
+
+	got := discoverKeyFiles(dir)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("discoverKeyFiles =\n%q\nwant\n%q", got, want)
+	}
+
+	t.Run("folder reached through a symlink", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "keys-link")
+		if err := os.Symlink(dir, link); err != nil {
+			t.Fatal(err)
+		}
+		got := discoverKeyFiles(link)
+		var wantLinked []string
+		for _, path := range want {
+			wantLinked = append(wantLinked, link+strings.TrimPrefix(path, dir))
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, wantLinked) {
+			t.Errorf("discoverKeyFiles(link) =\n%q\nwant\n%q", got, wantLinked)
+		}
+	})
+
+	t.Run("missing folder", func(t *testing.T) {
+		if got := discoverKeyFiles(filepath.Join(dir, "missing")); len(got) != 0 {
+			t.Errorf("discoverKeyFiles(missing) = %q, want nothing", got)
+		}
+	})
+}
+
+func TestIsRuntimeFile(t *testing.T) {
+	tests := map[string]bool{
+		"random_seed":                true,
+		"pubring.kbx.lock":           true,
+		".#lk0x00005611.laptop.4242": true,
+		"random_seed.bak":            false,
+		"lockfile":                   false,
+		"known_hosts":                false,
+		"pubring.kbx":                false,
+	}
+	for name, want := range tests {
+		if got := isRuntimeFile(name); got != want {
+			t.Errorf("isRuntimeFile(%q) = %v, want %v", name, got, want)
+		}
 	}
 }
 
@@ -78,36 +129,6 @@ func TestDetermineKeyType(t *testing.T) {
 	}
 }
 
-func TestDiscoverKeyFiles(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{"id_ed25519", "id_ed25519.pub", "config", "known_hosts", "notes.txt", "environment", "old/id_rsa", "old/readme"} {
-		testutil.WriteFile(t, filepath.Join(dir, name), "data", 0o600)
-	}
-
-	got, err := discoverKeyFiles(dir)
-	if err != nil {
-		t.Fatalf("discoverKeyFiles: %v", err)
-	}
-	want := []string{
-		filepath.Join(dir, "config"),
-		filepath.Join(dir, "id_ed25519"),
-		filepath.Join(dir, "id_ed25519.pub"),
-		filepath.Join(dir, "known_hosts"),
-		filepath.Join(dir, "old", "id_rsa"),
-	}
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Errorf("discoverKeyFiles = %q, want %q", got, want)
-	}
-
-	t.Run("missing folder", func(t *testing.T) {
-		got, err := discoverKeyFiles(filepath.Join(dir, "missing"))
-		if err != nil || len(got) != 0 {
-			t.Errorf("discoverKeyFiles(missing) = (%q, %v), want nothing and no error", got, err)
-		}
-	})
-}
-
 func TestSearchStandardLocations(t *testing.T) {
 	home := testutil.FakeHome(t)
 
@@ -119,9 +140,10 @@ func TestSearchStandardLocations(t *testing.T) {
 	})
 
 	testutil.WriteFile(t, filepath.Join(home, ".ssh", "id_ed25519"), "private", 0o600)
-	testutil.WriteFile(t, filepath.Join(home, ".ssh", "id_ed25519.pub"), "public", 0o644)
-	testutil.WriteFile(t, filepath.Join(home, ".gnupg", "gpg.conf"), "use-agent\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".ssh", "github"), "custom-named private key", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".gnupg", "pubring.kbx"), "public keyring", 0o600)
 	testutil.WriteFile(t, filepath.Join(home, ".gnupg", "private-keys-v1.d", "ABCDEF.key"), "secret", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".gnupg", "random_seed"), "seed", 0o600)
 
 	got, err := searchStandardLocations()
 	if err != nil {
@@ -132,10 +154,10 @@ func TestSearchStandardLocations(t *testing.T) {
 	}
 	want := []KeyLocation{
 		{Path: filepath.Join(home, ".ssh") + "/", Type: "ssh", IsDirectory: true, Files: []string{
-			filepath.Join(home, ".ssh", "id_ed25519"), filepath.Join(home, ".ssh", "id_ed25519.pub"),
+			filepath.Join(home, ".ssh", "github"), filepath.Join(home, ".ssh", "id_ed25519"),
 		}},
 		{Path: filepath.Join(home, ".gnupg") + "/", Type: "gpg", IsDirectory: true, Files: []string{
-			filepath.Join(home, ".gnupg", "gpg.conf"), filepath.Join(home, ".gnupg", "private-keys-v1.d", "ABCDEF.key"),
+			filepath.Join(home, ".gnupg", "private-keys-v1.d", "ABCDEF.key"), filepath.Join(home, ".gnupg", "pubring.kbx"),
 		}},
 	}
 	for i := range want {
@@ -154,22 +176,33 @@ func TestSearchStandardLocations(t *testing.T) {
 func TestProcessCustomPaths(t *testing.T) {
 	home := testutil.FakeHome(t)
 	testutil.WriteFile(t, filepath.Join(home, "work-keys", "server.pem"), "pem", 0o600)
-	testutil.WriteFile(t, filepath.Join(home, "work-keys", "README"), "docs", 0o600)
-	testutil.WriteFile(t, filepath.Join(home, "no-keys", "README"), "docs", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, "work-keys", "deploy-token"), "token", 0o600)
+	if err := os.Mkdir(filepath.Join(home, "no-keys"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	token := filepath.Join(home, "token.txt")
 	testutil.WriteFile(t, token, "token", 0o600)
 
-	got := (&BackupManager{}).processCustomPaths([]string{
+	workDir := testutil.WorkDir(t)
+	testutil.WriteFile(t, filepath.Join(workDir, "rel-keys", "ci.pem"), "pem", 0o600)
+
+	got := processCustomPaths([]string{
 		"",
 		"~/work-keys",
 		filepath.Join(home, "no-keys"),
 		filepath.Join(home, "missing"),
 		token,
+		"rel-keys",
 	})
 
 	want := []KeyLocation{
-		{Path: filepath.Join(home, "work-keys"), Type: "custom", Files: []string{filepath.Join(home, "work-keys", "server.pem")}, IsDirectory: true},
+		{Path: filepath.Join(home, "work-keys"), Type: "custom", Files: []string{
+			filepath.Join(home, "work-keys", "deploy-token"), filepath.Join(home, "work-keys", "server.pem"),
+		}, IsDirectory: true},
 		{Path: token, Type: "custom", Files: []string{token}, IsDirectory: false},
+		{Path: filepath.Join(workDir, "rel-keys"), Type: "custom", Files: []string{
+			filepath.Join(workDir, "rel-keys", "ci.pem"),
+		}, IsDirectory: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d locations, want %d: %+v", len(got), len(want), got)

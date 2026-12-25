@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
@@ -148,55 +147,19 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 
 // SSH/GPG key backup
 func (ubm *UnifiedBackupManager) backupKeys(customPaths []string, backupData *UnifiedBackupData) error {
-	// Search standard locations
 	standardLocations, err := searchStandardLocations()
 	if err != nil {
 		return fmt.Errorf("failed to search standard locations: %w", err)
 	}
-
-	// process the custom paths user might have given while backup
-	bm := &BackupManager{}
-	customLocations := bm.processCustomPaths(customPaths)
-
-	// Combine all locations
+	customLocations := processCustomPaths(customPaths)
 	allLocations := append(standardLocations, customLocations...)
 
-	// encrypt and store keys
-	keyCount := 0
-	for _, location := range allLocations {
-		if len(location.Files) > 0 {
-			fmt.Printf("  %s keys found:\n", location.Type)
-			for _, filePath := range location.Files {
-				fileInfo, err := os.Stat(filePath)
-				if err != nil {
-					continue
-				}
-
-				encryptedData, err := EncryptFile(filePath, ubm.config)
-				if err != nil {
-					fmt.Printf("    Warning: Failed to encrypt %s: %v\n", filePath, err)
-					continue
-				}
-
-				fmt.Printf("    - %s\n", filePath)
-				keyID := filepath.Base(filePath) + "_" + strings.ReplaceAll(filePath, "/", "_")
-				backupData.EncryptedKeys[keyID] = domain.EncryptedKey{
-					OriginalPath:  filePath,
-					KeyType:       location.Type,
-					EncryptedData: encryptedData,
-					Permissions:   uint32(fileInfo.Mode()),
-				}
-				keyCount++
-			}
-		}
-	}
-
-	if keyCount == 0 {
+	backupData.EncryptedKeys = encryptKeyFiles(allLocations, ubm.config)
+	if len(backupData.EncryptedKeys) == 0 {
 		fmt.Println("  No SSH/GPG keys found")
 	} else {
-		fmt.Printf("  Total keys backed up: %d\n", keyCount)
+		fmt.Printf("  Total keys backed up: %d\n", len(backupData.EncryptedKeys))
 	}
-
 	return nil
 }
 

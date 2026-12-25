@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-24, commit `7f4f6d9` on `main`.
+> **Last verified against the code:** 2026-12-25, commit `b27ec34` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -122,8 +122,8 @@ The table describes the intended layering. Two places in today's code break it; 
 | `internal/core/backup` | `unified_backup.go` | `UnifiedBackupData` (the archive's JSON) and `UnifiedBackupManager.CreateUnifiedBackup`: detect distro, list packages, encrypt keys, scan dotfiles, detect automation, write the tarball |
 | | `restore.go` | `RestoreManager.RestoreFromBackup`: read and hash-check the JSON, `checkEntry` (rejects dotfile entries outside `$HOME`), `decryptKeys` (all keys in memory, before any file is written), `writeKeys` (new folders 0700, each key gets its recorded mode), extract regular files under `dotfiles/` into `$HOME`, generate the install script, print real counts |
 | | `encrypt.go` | `DeriveKey` (Argon2id), `NewKeyDerivationParams`, `EncryptFile` (AES-256-GCM), `HashPayload`, `VerifyHash` |
-| | `key.go` | `BackupManager.CreateBackup` (keys-only backup), `processCustomPaths`, `GetCustomPaths` (prompts for extra key paths) |
-| | `search.go` | `searchStandardLocations`, `discoverKeyFiles`, `isKeyFile` (matches by file name patterns) |
+| | `key.go` | `BackupManager.CreateBackup` (keys-only backup), `encryptKeyFiles` (used by both backups; keys stored under their path; skips non-regular files and files over 64 MiB), `processCustomPaths`, `GetCustomPaths` (prompts for extra key paths) |
+| | `search.go` | `searchStandardLocations`, `discoverKeyFiles` and `collectKeyFiles` (every regular file in a key folder, following symlinks; real folders before linked ones; lock files and GnuPG's `random_seed` skipped). See [`docs/context/key-backup.md`](docs/context/key-backup.md) |
 | | `dotfile_scanner.go` | `ScanDotfiles()`: for each path in `domain.DotfilePaths`, records folders without walking them, reads files, and marks files containing a NUL byte as binary (binary files are left out of the full backup, but the dotfiles-only tarball still includes them) |
 | | `dotfiles_backup.go` | `DotfileBackupManager.CreateDotfileBackup` (dotfiles-only tarball) |
 | `internal/core/automation` | `automation.go` | `AutomationManager`, `DetectAutomation`, `isCustomSystemDUnit` (symlink check against package dirs), `getSystemDUnitStatus` (stub that always returns false) |
@@ -135,7 +135,7 @@ The table describes the intended layering. Two places in today's code break it; 
 | | `metadata.go` | `GenerateMetadata` (package JSON for menu option 3) |
 | `internal/platform` | `distro.go` | `knownDistros` map, `DetectDistro() (distro, baseDistro)`, `IsImmutableDistro()` |
 | | `packages.go` | `FetchPackages(baseDistro)` runs the fetch command for the family, plus Flatpak and Snap |
-| `internal/domain` | `constants.go` | Output paths (except the keys-only tarball path, hard-coded in `key.go`), install and fetch command strings per family, `DotfilePaths`, key locations and patterns, package-managed systemd dirs |
+| `internal/domain` | `constants.go` | Output paths (except the keys-only tarball path, hard-coded in `key.go`), install and fetch command strings per family, `DotfilePaths`, key locations, package-managed systemd dirs |
 | | `metadata.go` | `SystemInfo`, `KeyDerivationParams`, `BackupData`, `EncryptedKey`, `Dotfile`, `BackupMetadata` |
 | | `automation.go` | `AutomationData`, `SystemDUnit`, `Cronjob` |
 | `internal/util` | `logging.go` | `Logger` with Debug/Info/Warn/Error levels (used by the automation package) |
@@ -175,6 +175,7 @@ The table describes the intended layering. Two places in today's code break it; 
 Quirks of `unified_backup.json` that tests and readers must expect:
 - `system_info.distro` and `system_info.base_distro` are always empty. The real values are in the top-level `distro` and `base_distro` fields.
 - `automation` is `null` when automation validation fails, which happens on any system with an enabled custom unit (see §5).
+- `encrypted_keys` is keyed by each key's original path. Archives made before #38 use other keys; restore reads `original_path`, so both work.
 - `packages` keys come from `FetchPackages`: `official_packages`, `yay_packages` (Arch foreign packages), `flatpak_packages`, `snap_packages`.
   - `flatpak_packages` and `snap_packages` are always present. When the tool isn't installed they hold `[""]`, which also adds 1 each to the printed package total.
   - `official_packages` is missing for unknown families.
@@ -244,7 +245,6 @@ These are real defects, not design choices. Fixes are planned in [VISION Phase 0
 | The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are `[""]` rather than absent. On Arch, `pacman -S snapd` fails (snapd is not in the official repos), which stops the script | `internal/platform/packages.go`, `internal/core/generator/scripts.go` |
 | The yay bootstrap runs `pacman -S yay`, but yay is only in the AUR, so it fails on plain Arch | `internal/core/generator/scripts.go` |
 | User crontabs are read only from Debian's `/var/spool/cron/crontabs/$USER`, which normally needs root; all of `/etc/crontab` and `/etc/cron.d` is captured, including package-provided files | `internal/domain/constants.go`, `internal/core/automation/scanner.go` |
-| The GPG public keyring (`pubring.kbx`, `public-keys.d/pubring.db`) is not matched | `internal/domain/constants.go`, `search.go` |
 | Keys are restored to the old machine's absolute paths (such as `/home/olduser/.ssh/...`), while dotfiles go to the new `$HOME`; a different username breaks key restore | `internal/core/backup/restore.go` |
 | The passphrase is echoed while typing | `internal/ui/backup_integration.go` |
 | `.npmrc` and shell history are stored in plain text, twice | `internal/domain/constants.go`, `unified_backup.go` |
@@ -256,7 +256,6 @@ These are real defects, not design choices. Fixes are planned in [VISION Phase 0
 | `FetchPackages` records error output as package names: it uses `CombinedOutput`, and the `sh -c` pipelines have no `pipefail`, so with `pacman` missing the command still exits 0 and `sh: 1: pacman: not found` becomes a package | `internal/platform/packages.go` |
 | Timers are enabled by their name without `.timer`, so `systemctl enable --now cleanup` starts `cleanup.service` and never enables the timer | `internal/core/automation/restore.go` |
 | The Debian fetch command writes and deletes the fixed files `/tmp/all.txt` and `/tmp/manual.txt`, clobbering existing files and racing in a shared `/tmp` | `internal/domain/constants.go` |
-| Key IDs are the file name plus the path with `/` replaced by `_`, so `/a_b/c` and `/a/b/c` collide and one key is silently dropped | `internal/core/backup/key.go`, `unified_backup.go` |
 
 When you fix one of these, remove its row here in the same PR.
 

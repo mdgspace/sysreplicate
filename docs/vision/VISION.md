@@ -171,17 +171,18 @@ Tables without a Status column are entirely planned.
 
 ### 5.5 Scan: credentials (SEC)
 
-Every item here is off by default and always stored encrypted.
+Every item here is always stored encrypted. SSH, GPG and custom key locations (SEC-01, SEC-02, SEC-06) are backed up by default; the rest will be off by default.
 
 | ID | Feature | Detail | Phase | Status |
 |---|---|---|---|---|
-| SEC-01 | SSH | All of `~/.ssh` (keys with any name, `config`, `known_hosts`, `authorized_keys`), skipping sockets and control-master files | 0 | 🟡 matched by file name |
-| SEC-02 | GPG | `gpg --export-secret-keys`, public keys and `--export-ownertrust`, so it works with keyboxd, `pubring.kbx` and old keyrings alike | 0 | 🟡 public keyring missed |
+| SEC-01 | SSH | All of `~/.ssh` (keys with any name, `config`, `known_hosts`, `authorized_keys`), skipping sockets and control-master files | 0 | ✅ |
+| SEC-02 | GPG | All of `~/.gnupg`: private keys, the public keyring (`pubring.kbx`, keyboxd's `public-keys.d` or old keyrings), trust, revocation certificates and settings, skipping sockets, lock files and `random_seed` | 0 | ✅ |
 | SEC-03 | Password store | `~/.password-store` for pass and gopass | 2 | ⬜ |
 | SEC-04 | Keyrings | GNOME Keyring and KWallet files | 2 | ⬜ |
 | SEC-05 | Cloud and developer credentials | `.aws`, `.kube`, gcloud, `.docker/config.json`, `.netrc`, `.npmrc`, `.pypirc`, git credential store, GitHub CLI | 2 | 🟡 `.npmrc` stored in plain text |
 | SEC-06 | Custom key locations | Extra paths the user adds | 0 | ✅ |
 | SEC-07 | Suggest regeneration | Point out keys that are better re-created on the new machine, such as machine-bound tokens | 3 | ⬜ |
+| SEC-08 | Portable GPG export | `gpg --export-secret-keys`, public keys and `--export-ownertrust` alongside the copied `~/.gnupg`, for restoring onto a GnuPG that can't read the copied layout | 2 | ⬜ |
 
 ### 5.6 Scan: system configuration (ETC)
 
@@ -470,9 +471,9 @@ Each run writes a structured log to `~/.local/state/sysreplicate/`. Every failur
 ### 10.1 Today (December 2026)
 
 - A five-option terminal menu: full backup, restore, packages only, keys only, dotfiles only.
-- SSH and GPG keys encrypted with an Argon2id-derived key and AES-GCM.
+- All of `~/.ssh` and `~/.gnupg`, encrypted with an Argon2id-derived key and AES-GCM.
 - Detection of 9 distro families from os-release.
-- Arch package capture works. The other package commands, restore targeting the source distro, automation backup, `~/.config`, the GPG public keyring and plain-text secrets are known problems, listed in Phase 0.
+- Arch package capture works. The other package commands, restore targeting the source distro, automation backup, `~/.config` and plain-text secrets are known problems, listed in Phase 0.
 - Unit and integration tests, and CI that runs them along with build, vet, lint and govulncheck, were added in December 2026.
 
 ### 10.2 Other tools
@@ -501,8 +502,6 @@ Small, independent fixes. No design decisions needed.
 | Batch installs, pass names as arguments, report failures | RST-03 | `internal/core/generator/scripts.go` |
 | Skip `*.wants` duplicates; unpack automation files on restore; use `crontab -l` | ETC-01, ETC-05 | `internal/core/automation/` |
 | Walk `~/.config` with a default exclude list | CFG-02 | `internal/core/backup/dotfile_scanner.go` |
-| Back up all of `~/.ssh` instead of matching file names | SEC-01 | `internal/core/backup/search.go` |
-| Export GPG keys with `gpg` instead of copying files | SEC-02 | `internal/core/backup/` |
 | Hide the passphrase while typing | ARC-05 | `internal/ui/backup_integration.go` |
 | Stop storing file contents inside the JSON; make shell history and `.npmrc` opt-in | CFG-07 | `internal/core/backup/unified_backup.go` |
 | Handle a missing `yay` on plain Arch (build it from the AUR or skip with a message) | PKG-02 | `internal/core/generator/scripts.go` |
@@ -513,7 +512,6 @@ Small, independent fixes. No design decisions needed.
 | Read package lists from stdout only, and fail when a fetch command fails | — | `internal/platform/packages.go` |
 | Stop the Debian fetch command from writing fixed files in `/tmp` | PKG-01 | `internal/domain/constants.go` |
 | Enable timers by their full unit name | ETC-01 | `internal/core/automation/restore.go` |
-| Give each backed-up key a unique ID | — | `internal/core/backup/key.go`, `unified_backup.go` |
 | Tests for each package parser against recorded output (distro detection, encryption, backup, restore and script generation are already covered) | — | `internal/platform/` |
 
 Already in place and kept as they are: ARC-01, CFG-01, SEC-06.
@@ -528,7 +526,7 @@ SYS-02, SYS-06, CFG-08, ETC-02, ETC-03, PLN-01, PLN-02, ARC-02, ARC-03, ARC-04, 
 
 ### Phase 2: coverage
 
-SYS-03 to SYS-05, PKG-03 to PKG-13, CFG-03 to CFG-06, CFG-09, DSK-01, DSK-02, DSK-04 to DSK-06, SEC-03 to SEC-05, ETC-04, ETC-07 to ETC-09, ETC-11, DATA-01 to DATA-03, PLN-06, ARC-13, MOV-01, RST-01, RST-02, RST-04, RST-06, RST-11, RST-13, VER-02, EXP-06, UI-02, UI-06, UI-09.
+SYS-03 to SYS-05, PKG-03 to PKG-13, CFG-03 to CFG-06, CFG-09, DSK-01, DSK-02, DSK-04 to DSK-06, SEC-03 to SEC-05, SEC-08, ETC-04, ETC-07 to ETC-09, ETC-11, DATA-01 to DATA-03, PLN-06, ARC-13, MOV-01, RST-01, RST-02, RST-04, RST-06, RST-11, RST-13, VER-02, EXP-06, UI-02, UI-06, UI-09.
 
 **Done when:** a same-family hop (Arch to Manjaro, Fedora to Fedora, Ubuntu to Debian) brings back apps, configs, desktop settings, keys and services, with nothing left to do beyond what the final report lists.
 
