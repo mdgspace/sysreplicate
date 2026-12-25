@@ -37,12 +37,7 @@ func searchStandardLocations() ([]KeyLocation, error) {
 		}
 
 		keyType := determineKeyType(fullPath)
-		files, err := discoverKeyFiles(fullPath)
-		if err != nil {
-			continue
-
-		}
-
+		files := discoverKeyFiles(fullPath)
 		if len(files) > 0 {
 			locations = append(locations, KeyLocation{
 
@@ -68,50 +63,60 @@ func determineKeyType(path string) string {
 	return "custom"
 }
 
-// discoverKeyFiles finds all key files in a directory
-func discoverKeyFiles(dirPath string) ([]string, error) {
+// discoverKeyFiles returns every file under dirPath that belongs in the backup.
+// Symlinked folders are followed only after the real folders, so a file is
+// recorded under its real path whenever it has one.
+func discoverKeyFiles(dirPath string) []string {
 	var keyFiles []string
-
-	err := filepath.Walk(dirPath, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			log.Printf("Warning: skipping %s: %v", path, err)
-			return nil
-		}
-
-		if !info.IsDir() && isKeyFile(path, info) {
-			keyFiles = append(keyFiles, path)
-		}
-
-		return nil
-	})
-
-	return keyFiles, err
+	seen := make(map[string]bool)
+	pending := []string{dirPath}
+	for len(pending) > 0 {
+		dir := pending[0]
+		pending = pending[1:]
+		pending = append(pending, collectKeyFiles(dir, seen, &keyFiles)...)
+	}
+	return keyFiles
 }
 
-// isKeyFile determines if a file is likely a key file
-func isKeyFile(path string, info os.FileInfo) bool {
-	name := info.Name()
+// collectKeyFiles adds the regular files under dir to keyFiles and returns the
+// symlinked folders it found. seen holds the real folders already visited, so a
+// link loop ends.
+func collectKeyFiles(dir string, seen map[string]bool, keyFiles *[]string) []string {
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		log.Printf("Warning: skipping %s: %v", dir, err)
+		return nil
+	}
+	if seen[realDir] {
+		return nil
+	}
+	seen[realDir] = true
 
-	// check SSH
-	for _, pattern := range domain.SshPatterns {
-		if strings.Contains(name, pattern) {
-			return true
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		log.Printf("Warning: skipping %s: %v", dir, err)
+		return nil
+	}
+	var links []string
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		switch {
+		case info.IsDir() && entry.Type()&os.ModeSymlink != 0:
+			links = append(links, path)
+		case info.IsDir():
+			links = append(links, collectKeyFiles(path, seen, keyFiles)...)
+		case info.Mode().IsRegular() && !isRuntimeFile(entry.Name()):
+			*keyFiles = append(*keyFiles, path)
 		}
 	}
+	return links
+}
 
-	// check GPG
-	for _, pattern := range domain.GpgPatterns {
-		if strings.Contains(name, pattern) {
-			return true
-		}
-	}
-
-	// check for private key extensions - more can be added
-	if strings.HasSuffix(name, ".pub") ||
-		strings.HasSuffix(name, ".pem") ||
-		strings.HasSuffix(name, ".key") {
-		return true
-	}
-
-	return false
+// isRuntimeFile reports whether name is a lock file or GnuPG's random_seed, which are never restored.
+func isRuntimeFile(name string) bool {
+	return name == "random_seed" || strings.HasSuffix(name, ".lock") || strings.HasPrefix(name, ".#lk")
 }

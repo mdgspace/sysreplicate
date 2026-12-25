@@ -57,16 +57,6 @@ var StandardKeyLocations = []string{
 	"~/.gnupg/",
 }
 
-var SshPatterns = []string{
-	"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-	"authorized_keys", "known_hosts", "config",
-}
-
-var GpgPatterns = []string{
-	"pubring.gpg", "secring.gpg", "trustdb.gpg",
-	"gpg.conf", "gpg-agent.conf",
-}
-
 var PackageManagedDirs = []string{
 	"/usr/lib/systemd/system/",
 	"/lib/systemd/system/",

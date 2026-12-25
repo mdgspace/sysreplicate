@@ -40,7 +40,7 @@ func (bm *BackupManager) CreateBackup(customPaths []string, passphrase string) e
 		return fmt.Errorf("failed to search standard locations: %w", err)
 	}
 
-	customLocations := bm.processCustomPaths(customPaths)
+	customLocations := processCustomPaths(customPaths)
 
 	allLocations := append(standardLocations, customLocations...)
 	if len(allLocations) == 0 {
@@ -51,18 +51,11 @@ func (bm *BackupManager) CreateBackup(customPaths []string, passphrase string) e
 	backupData := &domain.BackupData{
 		Timestamp:           time.Now(),
 		SystemInfo:          bm.getSystemInfo(),
-		EncryptedKeys:       make(map[string]domain.EncryptedKey),
 		KeyDerivationParams: keyParams,
 	}
 
 	fmt.Println("Encrypting keys...")
-	for _, location := range allLocations {
-		err := bm.processLocation(location, backupData)
-		if err != nil {
-			fmt.Printf("Warning: Failed to process location %s: %v\n", location.Path, err)
-			continue
-		}
-	}
+	backupData.EncryptedKeys = encryptKeyFiles(allLocations, bm.config)
 
 	fmt.Println("Creating backup tarball...")
 	tarballPath := fmt.Sprintf("dist/key-backup-%s.tar.gz",
@@ -77,35 +70,50 @@ func (bm *BackupManager) CreateBackup(customPaths []string, passphrase string) e
 	return nil
 }
 
-// processLocation processes a single key location
-func (bm *BackupManager) processLocation(location KeyLocation, backupData *domain.BackupData) error {
-	for _, filePath := range location.Files {
-		//get file info for permissions
-		fileInfo, err := os.Stat(filePath)
-		if err != nil {
-			continue
-		}
+// maxKeyFileSize keeps a mistyped folder, such as all of ~/.config, from filling memory.
+const maxKeyFileSize = 64 << 20
 
-		// call encryption of the file
-		encryptedData, err := EncryptFile(filePath, bm.config)
-		if err != nil {
-			return fmt.Errorf("failed to encrypt %s: %w", filePath, err)
-		}
-
-		// store encrypted key
-		keyID := filepath.Base(filePath) + "_" + strings.ReplaceAll(filePath, "/", "_")
-		backupData.EncryptedKeys[keyID] = domain.EncryptedKey{
-			OriginalPath:  filePath,
-			KeyType:       location.Type,
-			EncryptedData: encryptedData,
-			Permissions:   uint32(fileInfo.Mode()),
+// encryptKeyFiles encrypts every file in locations, keyed by its path so each file is stored once.
+func encryptKeyFiles(locations []KeyLocation, config *EncryptionConfig) map[string]domain.EncryptedKey {
+	keys := make(map[string]domain.EncryptedKey)
+	for _, location := range locations {
+		fmt.Printf("  %s keys found:\n", location.Type)
+		for _, path := range location.Files {
+			if _, done := keys[path]; done {
+				continue
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				fmt.Printf("    Warning: Skipping %s: %v\n", path, err)
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				fmt.Printf("    Warning: Skipping %s: not a regular file\n", path)
+				continue
+			}
+			if info.Size() > maxKeyFileSize {
+				fmt.Printf("    Warning: Skipping %s: larger than %d MiB\n", path, maxKeyFileSize>>20)
+				continue
+			}
+			encryptedData, err := EncryptFile(path, config)
+			if err != nil {
+				fmt.Printf("    Warning: Failed to encrypt %s: %v\n", path, err)
+				continue
+			}
+			fmt.Printf("    - %s\n", path)
+			keys[path] = domain.EncryptedKey{
+				OriginalPath:  path,
+				KeyType:       location.Type,
+				EncryptedData: encryptedData,
+				Permissions:   uint32(info.Mode().Perm()),
+			}
 		}
 	}
-	return nil
+	return keys
 }
 
-// processCustomPaths converts custom paths to KeyLocation objects
-func (bm *BackupManager) processCustomPaths(customPaths []string) []KeyLocation {
+// processCustomPaths turns the paths typed at the prompt into key locations.
+func processCustomPaths(customPaths []string) []KeyLocation {
 	var locations []KeyLocation
 	for _, path := range customPaths {
 		if path == "" {
@@ -114,10 +122,19 @@ func (bm *BackupManager) processCustomPaths(customPaths []string) []KeyLocation 
 
 		// Expand home directory
 		if strings.HasPrefix(path, "~/") {
-
-			homeDir, _ := os.UserHomeDir()
+			homeDir, err := os.UserHomeDir()
+			if err != nil {
+				fmt.Printf("Warning: Skipping %s: %v\n", path, err)
+				continue
+			}
 			path = filepath.Join(homeDir, path[2:])
 		}
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			fmt.Printf("Warning: Skipping %s: %v\n", path, err)
+			continue
+		}
+		path = absPath
 
 		fileInfo, err := os.Stat(path)
 		if err != nil {
@@ -126,13 +143,7 @@ func (bm *BackupManager) processCustomPaths(customPaths []string) []KeyLocation 
 		}
 
 		if fileInfo.IsDir() {
-			// Either Process directory
-			files, err := discoverKeyFiles(path)
-			if err != nil {
-				fmt.Printf("Warning: Failed to scan directory %s: %v\n", path, err)
-				continue
-			}
-
+			files := discoverKeyFiles(path)
 			if len(files) > 0 {
 				locations = append(locations, KeyLocation{
 					Path:        path,
@@ -142,7 +153,6 @@ func (bm *BackupManager) processCustomPaths(customPaths []string) []KeyLocation 
 				})
 			}
 		} else {
-			// Or Process single file
 			locations = append(locations, KeyLocation{
 				Path:        path,
 				Type:        "custom",
@@ -174,7 +184,8 @@ func GetCustomPaths() []string {
 	scanner := bufio.NewScanner(os.Stdin)
 	fmt.Println("\nEnter additional key locations (one per line, empty line to finish):")
 	fmt.Println("Examples: ~/mykeys/, /opt/certificates/, ~/.config/app/keys")
-	fmt.Println("Note: .ssh and .gnupg are default scouting locations")
+	fmt.Println("~/.ssh and ~/.gnupg are always backed up. A folder you type is backed up with everything in it,")
+	fmt.Println("so type key folders, not your whole home or ~/.config.")
 
 	for {
 		fmt.Print("Path: ")

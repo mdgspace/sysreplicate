@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
@@ -32,8 +33,14 @@ var (
 		{".ssh/id_ed25519.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 alice@old-laptop\n", 0o644, "ssh"},
 		{".ssh/config", "Host github.com\n  IdentityFile ~/.ssh/id_ed25519\n", 0o600, "ssh"},
 		{".ssh/known_hosts", "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5\n", 0o644, "ssh"},
+		{".ssh/work", "-----BEGIN OPENSSH PRIVATE KEY-----\nTOP-SECRET-WORK\n-----END OPENSSH PRIVATE KEY-----\n", 0o600, "ssh"},
+		{".ssh/config.d/work.conf", "Host work\n  IdentityFile ~/.ssh/work\n", 0o600, "ssh"},
+		{".ssh/notes.txt", "rotate the work key in March\n", 0o600, "ssh"},
 		{".gnupg/gpg.conf", "use-agent\n", 0o600, "gpg"},
 		{".gnupg/private-keys-v1.d/0123456789ABCDEF.key", "TOP-SECRET-GPG\x00\x01\x02", 0o600, "gpg"},
+		{".gnupg/public-keys.d/pubring.db", "SQLite format 3\x00public keys", 0o600, "gpg"},
+		{".gnupg/trustdb.gpg", "\x01gpg\x03trust", 0o600, "gpg"},
+		{".gnupg/openpgp-revocs.d/0123456789ABCDEF.rev", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n", 0o600, "gpg"},
 		{"work-keys/server.pem", "-----BEGIN PRIVATE KEY-----\nTOP-SECRET-PEM\n", 0o600, "custom"},
 	}
 	fixtureDotfiles = []homeFile{
@@ -102,14 +109,18 @@ func writeHomeFiles(t *testing.T, home string, files []homeFile) {
 	}
 }
 
-// writeFixtureHome fills home with keys and dotfiles, plus a file in ~/.ssh
-// that isn't a key, a binary shell history and a file under ~/.config (not
-// backed up today because of a known bug).
+// writeFixtureHome fills home with keys and dotfiles, plus GnuPG runtime files
+// a backup must leave out, a binary shell history and a file under ~/.config
+// (not backed up today because of a known bug).
 func writeFixtureHome(t *testing.T, home string) {
 	t.Helper()
 	writeHomeFiles(t, home, fixtureKeys)
 	writeHomeFiles(t, home, fixtureDotfiles)
-	testutil.WriteFile(t, filepath.Join(home, ".ssh", "notes.txt"), "not a key\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".gnupg", "random_seed"), "seed", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".gnupg", "public-keys.d", "pubring.db.lock"), "", 0o600)
+	if err := syscall.Mkfifo(filepath.Join(home, ".gnupg", "S.gpg-agent"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	testutil.WriteFile(t, filepath.Join(home, ".zsh_history"), ": 1700000000:0;ls\x00", 0o600)
 	testutil.WriteFile(t, filepath.Join(home, ".config", "nvim", "init.lua"), "vim.o.number = true\n", 0o600)
 }
