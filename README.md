@@ -182,7 +182,7 @@ No settings by environment variable; the code only reads `$HOME` and `$USER`. Pa
 
 **Dotfiles scanned:** `~/.bashrc`, `~/.zshrc`, `~/.vimrc`, `~/.config`, `~/.bash_history`, `~/.zsh_history`, `~/.gitconfig`, `~/.profile`, `~/.npmrc`. Directories are not walked; binary files are left out of the full backup (the dotfiles-only tarball still includes them).
 
-**Keys scanned:** files under `~/.ssh/`, `~/.gnupg/` and any extra paths whose names look like keys: `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `*.pub`, `*.pem`, `*.key`, `config`, `known_hosts`, `authorized_keys` and old GnuPG names. A private key with another name, such as `~/.ssh/github`, is skipped. Modern GnuPG’s private keys (`private-keys-v1.d/*.key`) are picked up, but its public keyring (`pubring.kbx`) is not — see [§12.2](#122-backup-the-gpg-layout-people-actually-use).
+**Keys backed up:** every file under `~/.ssh/` and `~/.gnupg/`, subfolders included: keys with any name, `config` and `config.d/`, `known_hosts`, GnuPG’s private keys, public keyring (`pubring.kbx` or `public-keys.d/`), trust database and revocation certificates. Extra paths you type are taken whole: a file as is, a folder with everything in it. Symlinks are followed, and a linked file is saved as a copy. Sockets, pipes, lock files (`*.lock`), GnuPG’s `random_seed` and files over 64 MiB are skipped. All of it is encrypted with your passphrase. Details: [`docs/context/key-backup.md`](docs/context/key-backup.md).
 
 ## 6. Directory tree
 
@@ -296,6 +296,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #37 | Restore checks the passphrase and archive paths before writing anything |
 | PR #36 | golangci-lint on every Go file; archives and install scripts report write errors |
 | PR #35 | Unit and integration tests, run in CI as separate steps |
 | PR #34 | Every Go file gofmt-formatted; CI checks formatting on every Go file |
@@ -318,13 +319,13 @@ What can still be built **in this repository**.
 
 **Done when.** After menu 2, running the script can copy services without a manual `tar -xzf`.
 
-### 12.2 Backup the GPG layout people actually use
+### 12.2 Back up `~/.config`
 
-**Why now.** The scanner matches old GnuPG names (`pubring.gpg`, `secring.gpg`) and any `*.key` file, so modern private keys in `private-keys-v1.d/` are picked up. Nothing matches the public keyring (`pubring.kbx`, or `public-keys.d/pubring.db` with keyboxd) (`internal/domain/constants.go`, `search.go`). `~/.config` is listed but not walked.
+**Why now.** `~/.config` is listed with the dotfiles, but folders are not walked, so app settings are left out (`internal/core/backup/dotfile_scanner.go`).
 
-**What would land.** Pick up the public keyring and trust settings; a bounded walk of `~/.config`.
+**What would land.** A bounded walk of `~/.config` with a default exclude list for caches and browser profiles.
 
-**Done when.** A default GnuPG 2.4 home restores with its public keys and trust, not just the private key files.
+**Done when.** Settings under `~/.config` come back after a restore.
 
 ### 12.3 Hide the passphrase; restore the smaller archives
 
@@ -348,7 +349,7 @@ What can still be built **in this repository**.
 
 **Empty `~/.config` after restore?** It was never packed as a tree.
 
-**GPG public keys missing?** Private key files are picked up, but the modern public keyring isn’t. See [§12.2](#122-backup-the-gpg-layout-people-actually-use).
+**GnuPG doesn’t see the restored keys?** If `gpg-agent` or `keyboxd` was already running, run `gpgconf --kill all`. If `gpg -K` lists your keys but `gpg -k` shows no public keys, the two machines store public keys differently: a `use-keyboxd` line in `~/.gnupg/common.conf` that the old machine didn’t have hides the restored `pubring.kbx` (remove the line), and GnuPG 2.2 (Debian 12, Ubuntu 22.04) can’t read a newer `public-keys.d/` at all, so import your public keys again there.
 
 **Is the encryption key in the tarball?** No. Only salt and settings. The key is rebuilt from your passphrase.
 
