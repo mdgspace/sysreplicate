@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,13 +31,14 @@ func fakePackageTools(names ...string) map[string]string {
 }
 
 // runScript generates an install script, runs it under bash with only fakes
-// on PATH and returns the commands the fakes logged and the script's exit error.
-// bash gets a minimal environment (PATH, FAKE_LOG and a temporary HOME), so
-// BASH_ENV, the real home and other host settings can't change what it runs.
+// and dirname on PATH, from a folder other than the script's, and returns the
+// commands the fakes logged and the script's exit error. bash gets a minimal
+// environment (PATH, FAKE_LOG and a temporary HOME), so BASH_ENV, the real
+// home and other host settings can't change what it runs.
 func runScript(t *testing.T, base string, packages map[string][]string, data *domain.AutomationData, fakes map[string]string) ([]string, error) {
 	t.Helper()
 	bash := testutil.LookPath(t, "bash")
-	binDir := testutil.FakePATH(t, fakes)
+	binDir := testutil.FakePATH(t, fakes, "dirname")
 
 	dir := t.TempDir()
 	script := filepath.Join(dir, "install.sh")
@@ -46,7 +48,7 @@ func runScript(t *testing.T, base string, packages map[string][]string, data *do
 	logPath := filepath.Join(dir, "fake.log")
 
 	cmd := exec.Command(bash, script) //nolint:gosec // runs a script this test generated, with only fake commands on PATH
-	cmd.Dir = dir
+	cmd.Dir = t.TempDir()
 	cmd.Env = []string{
 		"PATH=" + binDir,
 		"FAKE_LOG=" + logPath,
@@ -170,34 +172,112 @@ func TestIntegrationInstallScriptContinuesAfterFailedPackage(t *testing.T) {
 	}
 }
 
+// Fake install and crontab log the first line of the file they were given,
+// which proves the file the script points them at exists.
+const (
+	fakeInstall = `#!/bin/sh
+# Called as: install -D -m MODE SOURCE DEST
+if IFS= read -r first < "$4"; then
+  printf 'install %s %s %s\n' "$3" "$5" "$first" >> "$FAKE_LOG"
+else
+  printf 'install %s missing source %s\n' "$5" "$4" >> "$FAKE_LOG"
+fi
+`
+	fakeCrontab = `#!/bin/sh
+if IFS= read -r first < "$1"; then
+  printf 'crontab %s\n' "$first" >> "$FAKE_LOG"
+else
+  printf 'crontab missing source %s\n' "$1" >> "$FAKE_LOG"
+fi
+`
+)
+
 func TestIntegrationInstallScriptAutomation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
 	data := &domain.AutomationData{
 		SystemDServices: []domain.SystemDUnit{
-			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", UnitType: "service", IsEnabled: true},
+			{Name: "backup.service", Content: "[Service]\n", UnitType: "service", IsEnabled: true},
+			{Name: "manual.service", Content: "[Unit]\n", UnitType: "service"},
 		},
 		UserCronjobs: []domain.Cronjob{
-			{Path: "/var/spool/cron/crontabs/alice", Type: "user"},
+			{Content: "0 * * * * echo hi\n", Type: "user"},
+		},
+		SystemCronjobs: []domain.Cronjob{
+			{Path: "/etc/cron.d/backup", Content: "0 3 * * * root /usr/local/bin/backup\n", Type: "cron_d"},
 		},
 	}
-	// cp and crontab are fakes too, so nothing outside the test is written.
-	fakes := fakePackageTools("pacman", "systemctl", "cp", "crontab")
+	fakes := fakePackageTools("pacman", "systemctl")
+	fakes["install"] = fakeInstall
+	fakes["crontab"] = fakeCrontab
+	fakes["id"] = fakeID(1000)
 	logged, runErr := runScript(t, "arch", map[string][]string{"official_packages": {"vim"}}, data, fakes)
 	if runErr != nil {
 		t.Fatalf("install script failed: %v", runErr)
 	}
 
-	copyAt := slices.IndexFunc(logged, func(line string) bool {
-		return strings.HasPrefix(line, "cp ") && strings.HasSuffix(line, " /etc/systemd/system/backup.service")
-	})
-	reloadAt := slices.Index(logged, "systemctl daemon-reload")
-	enableAt := slices.Index(logged, "systemctl enable --now backup.service")
-	cronAt := slices.IndexFunc(logged, func(line string) bool { return strings.HasPrefix(line, "crontab ") })
-	if copyAt < 0 || reloadAt < copyAt || enableAt < reloadAt || cronAt < enableAt {
-		t.Errorf("want copy, daemon-reload, enable, then crontab; ran %q", logged)
+	var ran []string
+	for _, line := range logged {
+		if !strings.HasPrefix(line, "sudo ") && !strings.Contains(line, "pacman") {
+			ran = append(ran, line)
+		}
 	}
+	want := []string{
+		"install 0644 /etc/systemd/system/backup.service [Service]",
+		"install 0644 /etc/systemd/system/manual.service [Unit]",
+		"systemctl daemon-reload",
+		"systemctl enable --now backup.service",
+		"crontab 0 * * * * echo hi",
+		"install 0644 /etc/cron.d/backup 0 3 * * * root /usr/local/bin/backup",
+	}
+	if !slices.Equal(ran, want) {
+		t.Errorf("script ran\n%q\nwant\n%q", ran, want)
+	}
+}
+
+func TestIntegrationInstallScriptAutomationKeepsGoing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	data := &domain.AutomationData{
+		SystemDServices: []domain.SystemDUnit{{Name: "backup.service", Content: "[Service]\n", UnitType: "service", IsEnabled: true}},
+		UserCronjobs:    []domain.Cronjob{{Content: "0 * * * * echo hi\n", Type: "user"}},
+	}
+	// Every privileged step fails, as it would without systemd or with a wrong sudo password.
+	fakes := fakePackageTools("pacman")
+	fakes["sudo"] = fakeLogger + "exit 1\n"
+	fakes["crontab"] = fakeCrontab
+	fakes["id"] = fakeID(1000)
+	logged, runErr := runScript(t, "arch", nil, data, fakes)
+	if runErr != nil {
+		t.Fatalf("install script stopped on a failed automation step: %v", runErr)
+	}
+	if !slices.Contains(logged, "crontab 0 * * * * echo hi") {
+		t.Errorf("user crontab not restored after the unit steps failed; ran %q", logged)
+	}
+}
+
+func TestIntegrationInstallScriptAutomationAsRoot(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	data := &domain.AutomationData{UserCronjobs: []domain.Cronjob{{Content: "0 * * * * echo hi\n", Type: "user"}}}
+	fakes := fakePackageTools("pacman")
+	fakes["crontab"] = fakeCrontab
+	fakes["id"] = fakeID(0)
+	logged, runErr := runScript(t, "arch", nil, data, fakes)
+	if runErr != nil {
+		t.Fatalf("install script failed: %v", runErr)
+	}
+	if slices.ContainsFunc(logged, func(line string) bool { return strings.HasPrefix(line, "crontab") }) {
+		t.Errorf("script run as root installed the user crontab, which would give the jobs to root: %q", logged)
+	}
+}
+
+// fakeID is an id command that reports uid for `id -u`.
+func fakeID(uid int) string {
+	return fmt.Sprintf("#!/bin/sh\n[ \"$*\" = -u ] && echo %d\n", uid)
 }
 
 func TestIntegrationInstallScriptNoOptionalManagersWhenNoneUsed(t *testing.T) {

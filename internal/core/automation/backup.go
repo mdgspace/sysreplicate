@@ -3,7 +3,6 @@ package automation
 import (
 	"archive/tar"
 	"fmt"
-	"path/filepath"
 
 	"github.com/mdgspace/sysreplicate/internal/domain"
 )
@@ -11,33 +10,22 @@ import (
 func (am *AutomationManager) BackupAutomation(data *domain.AutomationData, tarWriter *tar.Writer) error {
 	Log.Info("Adding automation files to backup...")
 
-	for _, service := range data.SystemDServices {
-		if err := am.addFileToTarball(service.Path, service.Content, "automation/systemd/", tarWriter); err != nil {
-			Log.Warn("Failed to add SystemD service %s: %v", service.Name, err)
+	for _, unit := range allUnits(data) {
+		if err := am.addFileToTarball(unitFile(unit), unit.Content, tarWriter); err != nil {
+			Log.Warn("Failed to add SystemD unit %s: %v", unit.Name, err)
 		}
 	}
-	for _, timer := range data.SystemDTimers {
-		if err := am.addFileToTarball(timer.Path, timer.Content, "automation/systemd/", tarWriter); err != nil {
-			Log.Warn("Failed to add SystemD timer %s: %v", timer.Name, err)
-		}
-	}
-
-	for _, cronjob := range data.UserCronjobs {
-		if err := am.addFileToTarball(cronjob.Path, cronjob.Content, "automation/cron/", tarWriter); err != nil {
-			Log.Warn("Failed to add user cronjob %s: %v", cronjob.Path, err)
-		}
-	}
-
-	for _, cronjob := range data.SystemCronjobs {
-		if err := am.addFileToTarball(cronjob.Path, cronjob.Content, "automation/cron/", tarWriter); err != nil {
-			Log.Warn("Failed to add system cronjob %s: %v", cronjob.Path, err)
+	for _, cronjob := range allCronjobs(data) {
+		if err := am.addFileToTarball(cronFile(cronjob), cronjob.Content, tarWriter); err != nil {
+			Log.Warn("Failed to add cron file %s: %v", cronFile(cronjob), err)
 		}
 	}
 
 	return nil
 }
-func (am *AutomationManager) addFileToTarball(originalPath, content, tarballPrefix string, tarWriter *tar.Writer) error {
-	tarballPath := tarballPrefix + filepath.Base(originalPath)
+
+func (am *AutomationManager) addFileToTarball(file, content string, tarWriter *tar.Writer) error {
+	tarballPath := RestoreDir + "/" + file
 	header := &tar.Header{
 		Name: tarballPath,
 		Mode: 0644,

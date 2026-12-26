@@ -3,13 +3,15 @@ package generator
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
 	"github.com/mdgspace/sysreplicate/internal/domain"
 )
 
-// generateInstallScript creates a shell script to install all packages for the given distro.
-// Returns an error if the script cannot be created or written.
+// GenerateInstallScript creates a shell script to install all packages for the given distro,
+// plus the automation files it copies into place, in a folder beside the script.
+// Returns an error if the script or those files cannot be written.
 func GenerateInstallScript(baseDistro string, packages map[string][]string, automationData *domain.AutomationData, scriptPath string) (err error) {
 	f, err := os.Create(scriptPath)
 	if err != nil {
@@ -139,6 +141,10 @@ func GenerateInstallScript(baseDistro string, packages map[string][]string, auto
 		automationCommands := automation.GenerateRestorationCommands(automationData)
 
 		if len(automationCommands) > 0 {
+			automationDir := filepath.Join(filepath.Dir(scriptPath), automation.RestoreDir)
+			if err = automation.WriteRestoreFiles(automationData, automationDir); err != nil {
+				return err
+			}
 			_, err = fmt.Fprintln(f, "\necho 'Restoring automation files...'")
 			if err != nil {
 				return err
