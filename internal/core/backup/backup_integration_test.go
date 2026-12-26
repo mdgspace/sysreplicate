@@ -57,11 +57,11 @@ func fixtureAutomation() *domain.AutomationData {
 	return &domain.AutomationData{
 		SystemDServices: []domain.SystemDUnit{{
 			Name: "backup.service", Path: "/etc/systemd/system/backup.service",
-			Content: "[Service]\nExecStart=/usr/local/bin/backup\n", UnitType: "service",
+			Content: "[Service]\nExecStart=/usr/local/bin/backup\n", UnitType: "service", IsEnabled: true,
 		}},
 		SystemDTimers: []domain.SystemDUnit{},
 		UserCronjobs: []domain.Cronjob{{
-			Path: "/var/spool/cron/crontabs/alice", Content: "0 * * * * echo hi\n", Type: "user",
+			Content: "0 * * * * echo hi\n", Type: "user",
 		}},
 		SystemCronjobs: []domain.Cronjob{},
 	}
@@ -274,7 +274,7 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 
 		automationFiles := map[string]string{
 			"automation/systemd/backup.service": fixtureAutomation().SystemDServices[0].Content,
-			"automation/cron/alice":             fixtureAutomation().UserCronjobs[0].Content,
+			"automation/cron/user-crontab":      fixtureAutomation().UserCronjobs[0].Content,
 		}
 		for name, content := range automationFiles {
 			if entries[name].Body != content {
@@ -302,8 +302,10 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 			"yay -S --noconfirm visual-studio-code-bin || true",
 			"sudo flatpak install --noninteractive flathub\torg.mozilla.firefox || true",
 			"sudo snap install firefox || true",
-			"sudo systemctl daemon-reload",
-			"sudo systemctl enable --now backup || true",
+			`sudo install -D -m 0644 "$automation_dir"/'systemd/backup.service' '/etc/systemd/system/backup.service' || true`,
+			"sudo systemctl daemon-reload || true",
+			"sudo systemctl enable --now 'backup.service' || true",
+			`if [ "$(id -u)" -ne 0 ]; then crontab "$automation_dir"/'cron/user-crontab' || true; else echo 'Skipped your crontab: run this script as yourself, not with sudo, to restore it.'; fi`,
 		} {
 			if !slices.Contains(lines, want) {
 				t.Errorf("install script has no line %q:\n%s", want, strings.Join(lines, "\n"))
@@ -483,8 +485,6 @@ func TestIntegrationRestoreUnpacksAutomationFiles(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip("known bug (AGENTS.md §5): Automation files are never unpacked on restore, so the script's sudo cp lines fail; remove this skip in the PR that fixes it")
-
 	home := setupBackupHost(t)
 	tarball := createUnifiedBackup(t)
 	wipeHome(t, home)
@@ -492,14 +492,23 @@ func TestIntegrationRestoreUnpacksAutomationFiles(t *testing.T) {
 		t.Fatalf("RestoreFromBackup: %v", err)
 	}
 
-	// The restore tells the user to run the script from the current folder.
-	for _, line := range strings.Split(testutil.ReadFile(t, domain.RestoreScriptPath), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 4 && fields[0] == "sudo" && fields[1] == "cp" {
-			if _, err := os.Stat(fields[2]); err != nil {
-				t.Errorf("script copies %s, which the restore didn't unpack: %v", fields[2], err)
-			}
+	// Every file the script reads from "$automation_dir" was unpacked beside it.
+	script := testutil.ReadFile(t, domain.RestoreScriptPath)
+	automationDir := filepath.Join(filepath.Dir(domain.RestoreScriptPath), "automation")
+	want := map[string]string{
+		"systemd/backup.service": fixtureAutomation().SystemDServices[0].Content,
+		"cron/user-crontab":      fixtureAutomation().UserCronjobs[0].Content,
+	}
+	for file, content := range want {
+		if !strings.Contains(script, `"$automation_dir"/'`+file+`'`) {
+			t.Errorf("script doesn't read %s:\n%s", file, script)
 		}
+		if got := testutil.ReadFile(t, filepath.Join(automationDir, file)); got != content {
+			t.Errorf("%s = %q, want %q", file, got, content)
+		}
+	}
+	if n := strings.Count(script, `"$automation_dir"/`); n != len(want) {
+		t.Errorf("script reads %d automation files, want %d:\n%s", n, len(want), script)
 	}
 }
 

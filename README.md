@@ -12,7 +12,7 @@ Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Wind
 
 - Five menu choices: full backup, restore, packages only, keys only, dotfiles only.
 - Private keys are locked with a **passphrase** (the secret you type). That passphrase is never saved in the archive.
-- Restore puts keys and config files back, then **writes a shell script** for packages. It does not install packages for you.
+- Restore puts keys and config files back, then **writes a shell script** for packages and your services and cron jobs. It does not install packages for you.
 - Linux flavours are grouped into **9 families** (Debian-like, Arch-like, and so on) so Ubuntu and Mint both use `apt`.
 - Generated files go to `dist/` in the folder you run it from (gitignored in this repo). Restore overwrites files in your home folder after a single `y`.
 - **28** Go source files and **17** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
@@ -98,11 +98,11 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Constraint.** Reinstalling packages and copying files into `/etc` needs root. The snapshot tool should not. A failed package install should not abort restoring your home directory.
 
-**How it works.** Restore writes keys and configs as you. Then it writes `dist/restored_packages_install.sh` with `sudo` lines. You run that file. The Go binary never calls `sudo`. Code: `internal/core/generator/scripts.go`, `internal/core/automation/restore.go`.
+**How it works.** Restore writes keys and configs as you. Then it writes `dist/restored_packages_install.sh` with `sudo` lines, and your services and cron files into `dist/automation/` beside it. You run that file as yourself; it calls `sudo` where it needs to. The Go binary never calls `sudo`. Code: `internal/core/generator/scripts.go`, `internal/core/automation/restore.go`.
 
 **Analogy.** Movers leave boxes in the hallway and a punch-list for the electrician. They do not open the breaker panel.
 
-**Limits.** The script copies `automation/…` from the current folder. Restore does **not** unpack those files for you yet (TODO in `restore.go`), and because the script uses `set -e`, it stops at the first `sudo cp` that fails. That gap is [§12.1](#121-extract-automation-beside-the-install-script).
+**Limits.** The script reads `dist/automation/` through its own path, so keep the two together. Package lines and service and cron steps are guarded, so one failure doesn't stop the rest, but the Flatpak, snapd and yay setup lines aren't: the script uses `set -e`, so a failure there stops it. Run with `sudo`, it leaves your crontab alone rather than give your jobs to root.
 
 **Read next.** This split is local to those files. No external write-up; the paragraph above is the source.
 
@@ -110,11 +110,11 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Constraint.** `/etc/systemd/system` is full of shortcuts the package manager created. Copying those would snapshot Ubuntu’s Apache unit as if you wrote it, then fight Fedora’s package manager on restore.
 
-**How it works.** A **systemd unit** is a service or timer file. Real files you placed there are kept. Shortcuts that point into `/usr/lib/systemd/system` are skipped. Code: `internal/core/automation/automation.go`.
+**How it works.** A **systemd unit** is a service, timer or target file. Real files you placed at the top of `/etc/systemd/system` are kept. Shortcuts into `/usr/lib/systemd/system`, masked units (shortcuts to `/dev/null`), aliases, and units that snapd or NixOS generate are skipped. The shortcuts `systemctl enable` leaves in `*.wants/` folders tell which of your units were enabled, and the install script enables only those. Code: `internal/core/automation/`.
 
 **Analogy.** Photocopy the notes in the margins, not the rented textbook.
 
-**Limits.** The program does not ask systemd “was this actually enabled?” — it always emits `enable --now` for every custom service and timer it kept. Today an enabled unit’s `*.wants/` link is counted as a second copy, the duplicate check fails, and no services, timers or cron files go into the archive.
+**Limits.** Drop-in overrides (`*.service.d/`), package services you enabled or masked, and systemd user units aren’t carried over yet. A unit comes back without the program it starts, such as a script in `/usr/local/bin`. Templates (`foo@.service`) are copied but not enabled. Details: [`docs/context/automation.md`](docs/context/automation.md).
 
 **Read next.** [systemd (Wikipedia)](https://en.wikipedia.org/wiki/Systemd) — units and where they live. [systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/249/systemd.unit.html) — admin path vs package path.
 
@@ -169,7 +169,7 @@ Use the same username on the new machine: keys are written back to their old abs
 
 ## 5. Configuration
 
-No settings by environment variable; the code only reads `$HOME` and `$USER`. Paths are constants in `internal/domain/constants.go` (the keys-only path is in `internal/core/backup/key.go`).
+No settings by environment variable; the code only reads `$HOME` and `$USER` (or `$USERNAME` when `$USER` is empty). Paths are constants in `internal/domain/constants.go` (the keys-only path is in `internal/core/backup/key.go`).
 
 | What | Where |
 |------|--------|
@@ -179,10 +179,13 @@ No settings by environment variable; the code only reads `$HOME` and `$USER`. Pa
 | Dotfiles only | `dist/dotfile-backup.tar.gz` (overwritten) |
 | Package list | `dist/sys-info/package.json` |
 | Package script | `dist/setup.sh` (menu 3) or `dist/restored_packages_install.sh` (menu 2) |
+| Files the menu 2 script copies | `dist/automation/` (replaced on every restore) |
 
 **Dotfiles scanned:** `~/.bashrc`, `~/.zshrc`, `~/.vimrc`, `~/.config`, `~/.bash_history`, `~/.zsh_history`, `~/.gitconfig`, `~/.profile`, `~/.npmrc`. Directories are not walked; binary files are left out of the full backup (the dotfiles-only tarball still includes them).
 
 **Keys backed up:** every file under `~/.ssh/` and `~/.gnupg/`, subfolders included: keys with any name, `config` and `config.d/`, `known_hosts`, GnuPG’s private keys, public keyring (`pubring.kbx` or `public-keys.d/`), trust database and revocation certificates. Extra paths you type are taken whole: a file as is, a folder with everything in it. Symlinks are followed, and a linked file is saved as a copy. Sockets, pipes, lock files (`*.lock`), GnuPG’s `random_seed` and files over 64 MiB are skipped. All of it is encrypted with your passphrase. Details: [`docs/context/key-backup.md`](docs/context/key-backup.md).
+
+**Services and cron backed up:** your `.service`, `.timer` and `.target` files at the top of `/etc/systemd/system`, and whether each was enabled; your crontab, read with `crontab -l`; `/etc/crontab` and the files in `/etc/cron.d`, including ones packages installed. Files with nothing but comments are skipped. Each file comes back with its permissions, never writable by group or others. None of it is encrypted. Details: [`docs/context/automation.md`](docs/context/automation.md).
 
 ## 6. Directory tree
 
@@ -216,7 +219,7 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 | Name | Gate | What it does |
 |------|------|----------------|
 | Create Complete System Backup (Recommended) | passphrase, confirmed | One tarball: keys + configs + packages + homemade services |
-| Restore System from Backup | file exists; `y`; passphrase | Writes keys/configs home; writes the install script |
+| Restore System from Backup | file exists; `y`; passphrase | Writes keys/configs home; writes the install script and the service and cron files it copies |
 | Generate package replication files only | none | JSON + `setup.sh` |
 | Backup SSH/GPG keys only | passphrase, confirmed | Key tarball (no TUI restore yet; fails if `dist/` doesn’t exist yet) |
 | Backup dotfiles only | none | Config tarball, unencrypted (no TUI restore yet) |
@@ -296,6 +299,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #38 | Every file in `~/.ssh` and `~/.gnupg` backed up, including the GnuPG public keyring |
 | PR #37 | Restore checks the passphrase and archive paths before writing anything |
 | PR #36 | golangci-lint on every Go file; archives and install scripts report write errors |
 | PR #35 | Unit and integration tests, run in CI as separate steps |
@@ -311,13 +315,13 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 What can still be built **in this repository**.
 
-### 12.1 Extract automation beside the install script
+### 12.1 Carry drop-ins and the services you enabled
 
-**Why now.** The script says `cp automation/systemd/…` but restore never unpacks those files (`internal/core/backup/restore.go`, TODO in `internal/core/automation/restore.go`).
+**Why now.** Restore brings back services you wrote, but not overrides in `*.service.d/` folders or package services you enabled, such as `sshd` or `cronie` (`internal/core/automation/`).
 
-**What would land.** Restore writes `automation/` next to the script.
+**What would land.** Drop-ins for every unit, and enabled and masked state read from systemd (VISION ETC-02, ETC-03).
 
-**Done when.** After menu 2, running the script can copy services without a manual `tar -xzf`.
+**Done when.** After the script runs, `systemctl is-enabled` gives the same answers as on the old machine for the services you use.
 
 ### 12.2 Back up `~/.config`
 
@@ -348,6 +352,8 @@ What can still be built **in this repository**.
 **Ubuntu packages on Arch?** The script still calls `apt-get`, the Ubuntu package manager, so every package line fails. See [§2.3](#23-map-to-a-family-not-a-clone).
 
 **Empty `~/.config` after restore?** It was never packed as a tree.
+
+**Services or cron jobs missing after restore?** Run `./dist/restored_packages_install.sh` as yourself, not with `sudo`, and keep `dist/automation/` next to it. Cron jobs also need a cron service running: on Arch, `sudo systemctl enable --now cronie`.
 
 **GnuPG doesn’t see the restored keys?** If `gpg-agent` or `keyboxd` was already running, run `gpgconf --kill all`. If `gpg -K` lists your keys but `gpg -k` shows no public keys, the two machines store public keys differently: a `use-keyboxd` line in `~/.gnupg/common.conf` that the old machine didn’t have hides the restored `pubring.kbx` (remove the line), and GnuPG 2.2 (Debian 12, Ubuntu 22.04) can’t read a newer `public-keys.d/` at all, so import your public keys again there.
 

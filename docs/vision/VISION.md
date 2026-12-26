@@ -188,11 +188,11 @@ Every item here is always stored encrypted. SSH, GPG and custom key locations (S
 
 | ID | Feature | Detail | Phase | Status |
 |---|---|---|---|---|
-| ETC-01 | Custom systemd units | Units the user wrote in `/etc/systemd/system`, ignoring package symlinks and `*.wants` duplicates | 0 | 🟡 fails on duplicates |
+| ETC-01 | Custom systemd units | Units the user wrote in `/etc/systemd/system`, ignoring package symlinks and `*.wants` duplicates | 0 | ✅ |
 | ETC-02 | Drop-in overrides | `*.service.d/*.conf` for any unit, including package-provided units | 1 | ⬜ |
 | ETC-03 | Enabled state | Enabled and masked units for system and user, read from `systemctl` | 1 | ⬜ |
 | ETC-04 | systemd user units | `~/.config/systemd/user` and the user services and timers that are enabled | 2 | ⬜ |
-| ETC-05 | Cron | `crontab -l` for the user; entries the user added to `/etc/crontab` and `/etc/cron.d` | 0 | 🟡 Debian path only |
+| ETC-05 | Cron | `crontab -l` for the user; entries the user added to `/etc/crontab` and `/etc/cron.d` | 0 | 🟡 package-provided `/etc/cron.d` files are captured too |
 | ETC-06 | Modified `/etc` files | Files the user changed, found through the package manager (`pacman -Qii` backup files, `debsums -ce`, `rpm -Va`) and stored as diffs against package defaults | 3 | ⬜ |
 | ETC-07 | Users and groups | Supplementary groups (docker, libvirt, wheel or sudo, dialout, video) and the default shell | 2 | ⬜ |
 | ETC-08 | Hostname and hosts | `/etc/hostname` and custom `/etc/hosts` entries | 2 | ⬜ |
@@ -473,7 +473,7 @@ Each run writes a structured log to `~/.local/state/sysreplicate/`. Every failur
 - A five-option terminal menu: full backup, restore, packages only, keys only, dotfiles only.
 - All of `~/.ssh` and `~/.gnupg`, encrypted with an Argon2id-derived key and AES-GCM.
 - Detection of 9 distro families from os-release.
-- Arch package capture works. The other package commands, restore targeting the source distro, automation backup, `~/.config` and plain-text secrets are known problems, listed in Phase 0.
+- Arch package capture works, and so do custom systemd units and cron. The other package commands, restore targeting the source distro, `~/.config` and plain-text secrets are known problems, listed in Phase 0.
 - Unit and integration tests, and CI that runs them along with build, vet, lint and govulncheck, were added in December 2026.
 
 ### 10.2 Other tools
@@ -500,18 +500,15 @@ Small, independent fixes. No design decisions needed.
 | Build the install plan for the target distro, not the source | TR-01 | `internal/core/backup/restore.go` |
 | Rewrite the apt, dnf, zypper, xbps, apk, portage and nix package commands to list chosen packages by name only | PKG-01, PKG-14 | `internal/domain/constants.go` |
 | Batch installs, pass names as arguments, report failures | RST-03 | `internal/core/generator/scripts.go` |
-| Skip `*.wants` duplicates; unpack automation files on restore; use `crontab -l` | ETC-01, ETC-05 | `internal/core/automation/` |
 | Walk `~/.config` with a default exclude list | CFG-02 | `internal/core/backup/dotfile_scanner.go` |
 | Hide the passphrase while typing | ARC-05 | `internal/ui/backup_integration.go` |
 | Stop storing file contents inside the JSON; make shell history and `.npmrc` opt-in | CFG-07 | `internal/core/backup/unified_backup.go` |
 | Handle a missing `yay` on plain Arch (build it from the AUR or skip with a message) | PKG-02 | `internal/core/generator/scripts.go` |
-| Stop the generated script from aborting on the first unguarded failure under `set -e` | — | `internal/core/generator/scripts.go`, `internal/core/automation/restore.go` |
+| Stop the generated script from aborting on the first unguarded failure under `set -e` | — | `internal/core/generator/scripts.go` |
 | Create `dist/` for keys-only backups; don't print an error when the user quits; fix the restore banner's date format | — | `internal/ui/`, `internal/core/backup/` |
 | Leave Flatpak and snapd out of the install script when the old system didn't use them | — | `internal/platform/packages.go`, `internal/core/generator/scripts.go` |
-| Skip masked units (symlinks to `/dev/null`) when collecting custom units | ETC-01 | `internal/core/automation/automation.go` |
 | Read package lists from stdout only, and fail when a fetch command fails | — | `internal/platform/packages.go` |
 | Stop the Debian fetch command from writing fixed files in `/tmp` | PKG-01 | `internal/domain/constants.go` |
-| Enable timers by their full unit name | ETC-01 | `internal/core/automation/restore.go` |
 | Tests for each package parser against recorded output (distro detection, encryption, backup, restore and script generation are already covered) | — | `internal/platform/` |
 
 Already in place and kept as they are: ARC-01, CFG-01, SEC-06.

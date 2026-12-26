@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-25, commit `b27ec34` on `main`.
+> **Last verified against the code:** 2026-12-26, commit `9d2322a` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -19,7 +19,7 @@ Instructions for AI coding agents (and the humans working with them) on SysRepli
 
 ## 1. What this project is
 
-SysReplicate is a Linux-only Go program for people who reinstall or switch distributions. On the old system it packs SSH/GPG keys, a fixed list of dotfiles, the installed package list, custom systemd units (`.service`, `.timer` and `.target` only) and cron files (the user's crontab and system cron) into one tarball. On the new system it writes keys and dotfiles back and generates a shell script that reinstalls packages and is meant to restore the automation files (that part is broken today; see §5).
+SysReplicate is a Linux-only Go program for people who reinstall or switch distributions. On the old system it packs SSH/GPG keys, a fixed list of dotfiles, the installed package list, custom systemd units (`.service`, `.timer` and `.target` only) and cron files (the user's crontab and system cron) into one tarball. On the new system it writes keys and dotfiles back, and generates a shell script that reinstalls packages and copies the automation files into place from a folder restore writes beside it.
 
 The long-term goal is to be the only tool anyone needs to hop distros. The full plan, with a stable ID for every feature (such as `TR-03`), is in [`docs/vision/VISION.md`](docs/vision/VISION.md). Today's user-facing behaviour is described in the [README](README.md).
 
@@ -97,7 +97,7 @@ flowchart TD
 | Orchestration | `internal/ui` | Menu wiring, stdin prompts, calling core code | No backup or restore logic of its own |
 | Rendering | `internal/tui` | Bubble Tea menu and Lip Gloss styles | No imports from other internal packages |
 | Core | `internal/core/backup` | Unified backup, restore, encryption, key and dotfile scanning | May use generator, automation, platform, domain |
-| Core | `internal/core/automation` | Detect, pack and generate restore commands for systemd units and cron | May use domain, util |
+| Core | `internal/core/automation` | Detect, pack and restore systemd units and cron: the restore commands and the files they copy | May use domain, util |
 | Core | `internal/core/generator` | Install scripts, keys-only and dotfiles-only tarballs, package JSON | May use automation, domain |
 | Host access | `internal/platform` | Distro detection and package listing (runs host commands) | May use domain only |
 | Types | `internal/domain` | Structs, paths, shell command strings, scan lists | No I/O, no imports from other internal packages |
@@ -126,16 +126,16 @@ The table describes the intended layering. Two places in today's code break it; 
 | | `search.go` | `searchStandardLocations`, `discoverKeyFiles` and `collectKeyFiles` (every regular file in a key folder, following symlinks; real folders before linked ones; lock files and GnuPG's `random_seed` skipped). See [`docs/context/key-backup.md`](docs/context/key-backup.md) |
 | | `dotfile_scanner.go` | `ScanDotfiles()`: for each path in `domain.DotfilePaths`, records folders without walking them, reads files, and marks files containing a NUL byte as binary (binary files are left out of the full backup, but the dotfiles-only tarball still includes them) |
 | | `dotfiles_backup.go` | `DotfileBackupManager.CreateDotfileBackup` (dotfiles-only tarball) |
-| `internal/core/automation` | `automation.go` | `AutomationManager`, `DetectAutomation`, `isCustomSystemDUnit` (symlink check against package dirs), `getSystemDUnitStatus` (stub that always returns false) |
-| | `scanner.go` | `detectSystemDUnits` (walks `/etc/systemd/system`, keeps only `.service`, `.timer` and `.target`), `detectCronjobs` |
+| `internal/core/automation` | `automation.go` | `AutomationManager`, `DetectAutomation`, `isCustomSystemDUnit` (regular files and links outside the package dirs and the Nix store; masked units and aliases are not custom), `readFileContent` (regular files only, with their mode). See [`docs/context/automation.md`](docs/context/automation.md) |
+| | `scanner.go` | `detectSystemDUnits` (top of `/etc/systemd/system` only; `.service`, `.timer` and `.target`), `enabledUnits` (names linked from `*.wants`, `*.requires` and `*.upholds`, and units with an alias), `isSnapUnit` (units snapd wrote are skipped), `detectCronjobs` (`crontab -l` through `readUserCrontab`, `/etc/crontab`, `/etc/cron.d`) |
 | | `backup.go` | `BackupAutomation` (writes unit and cron files into the tarball), `ValidateAutomationData` |
-| | `restore.go` | `GenerateRestorationCommands`: `cp`, `systemctl enable --now` and `crontab` lines for the install script |
-| `internal/core/generator` | `scripts.go` | `GenerateInstallScript(baseDistro, packages, automation, path)` |
+| | `restore.go` | `GenerateRestorationCommands` (quoted, guarded `install`, `systemctl` and `crontab` lines; enables only units that were enabled; skips the user crontab when run as root), `restoreMode` (recorded mode without group or other write), `WriteRestoreFiles` (the files those lines copy, into `automation/` beside the script), `unitFile` and `cronFile` (one layout for the archive and that folder) |
+| `internal/core/generator` | `scripts.go` | `GenerateInstallScript(baseDistro, packages, automation, path)`: also writes the automation files beside the script; for an unknown family it skips packages but still restores automation |
 | | `archive.go` | `WriteTarGz` (writes a 0600 .tar.gz and deletes it if any step, closing included, fails), `AddFileToTar` (reads the whole file, so a file that changes during the backup can't break the archive), `CreateBackupTarball` (keys-only), `CreateDotfilesBackupTarball` |
 | | `metadata.go` | `GenerateMetadata` (package JSON for menu option 3) |
 | `internal/platform` | `distro.go` | `knownDistros` map, `DetectDistro() (distro, baseDistro)`, `IsImmutableDistro()` |
 | | `packages.go` | `FetchPackages(baseDistro)` runs the fetch command for the family, plus Flatpak and Snap |
-| `internal/domain` | `constants.go` | Output paths (except the keys-only tarball path, hard-coded in `key.go`), install and fetch command strings per family, `DotfilePaths`, key locations, package-managed systemd dirs |
+| `internal/domain` | `constants.go` | Output paths (except the keys-only tarball path, hard-coded in `key.go`), install and fetch command strings per family, `DotfilePaths`, key locations, package-managed systemd dirs (including the Nix store) |
 | | `metadata.go` | `SystemInfo`, `KeyDerivationParams`, `BackupData`, `EncryptedKey`, `Dotfile`, `BackupMetadata` |
 | | `automation.go` | `AutomationData`, `SystemDUnit`, `Cronjob` |
 | `internal/util` | `logging.go` | `Logger` with Debug/Info/Warn/Error levels (used by the automation package) |
@@ -151,8 +151,8 @@ The table describes the intended layering. Two places in today's code break it; 
 
 **Menu 2, restore** (`ui.RunRestore`)
 1. Prompt for the tarball path, a `y` confirmation and the passphrase.
-2. `RestoreFromBackup`: `extractBackupData` (checks `integrity.hash` if present, and refuses the archive if a dotfile entry points outside `$HOME`) → `decryptKeys` (when the backup holds keys, a wrong passphrase or a damaged key stops here, before any file is written; archives from before the passphrase lock skip their keys with a warning) → `writeKeys` → `restoreDotfiles` → `generateInstallScript`.
-3. Output: keys written to their recorded absolute paths, dotfiles written into `$HOME`, and `dist/restored_packages_install.sh`, which the user runs.
+2. `RestoreFromBackup`: `extractBackupData` (checks `integrity.hash` if present, and refuses the archive if a dotfile entry points outside `$HOME`) → `decryptKeys` (when the backup holds keys, a wrong passphrase or a damaged key stops here, before any file is written; archives from before the passphrase lock skip their keys with a warning) → `writeKeys` → `restoreDotfiles` → `generateInstallScript` (which also writes `dist/automation/` from the JSON).
+3. Output: keys written to their recorded absolute paths, dotfiles written into `$HOME`, `dist/restored_packages_install.sh`, which the user runs, and `dist/automation/`, which the script copies into `/etc` and `crontab`. The script finds that folder through its own path, so it can be run from any folder.
 
 **Menu 3, packages only** (`ui.RunPackageReplication`): `DetectDistro` → `FetchPackages` → `dist/sys-info/package.json` and `dist/setup.sh`.
 
@@ -170,11 +170,12 @@ The table describes the intended layering. Two places in today's code break it; 
 | `unified_backup.json` | `UnifiedBackupData`: timestamp, system info, encrypted keys, dotfile metadata (including file contents), packages by source, automation data, distro, base distro, key-derivation params |
 | `dotfiles/<path relative to $HOME>` | Each non-binary dotfile |
 | `automation/systemd/<unit>` | Custom unit files |
-| `automation/cron/<file>` | Cron files |
+| `automation/cron/crontab`, `automation/cron/cron.d/<file>`, `automation/cron/user-crontab` | `/etc/crontab`, `/etc/cron.d` files and the user's `crontab -l`. Archives made before #39 used `automation/cron/<file name>` for all of them; restore reads the JSON, so both work |
 
 Quirks of `unified_backup.json` that tests and readers must expect:
 - `system_info.distro` and `system_info.base_distro` are always empty. The real values are in the top-level `distro` and `base_distro` fields.
-- `automation` is `null` when automation validation fails, which happens on any system with an enabled custom unit (see §5).
+- `automation` is `null` when automation validation fails. Archives made before #39 have `null` on any system that had an enabled custom unit.
+- `is_enabled` on units comes from the `*.wants`, `*.requires` and `*.upholds` links (always `false` before #39); `is_active` is always `false`. The user crontab's `path` is empty. Units and system cron files have a `mode` (omitted when 0, as in older archives).
 - `encrypted_keys` is keyed by each key's original path. Archives made before #38 use other keys; restore reads `original_path`, so both work.
 - `packages` keys come from `FetchPackages`: `official_packages`, `yay_packages` (Arch foreign packages), `flatpak_packages`, `snap_packages`.
   - `flatpak_packages` and `snap_packages` are always present. When the tool isn't installed they hold `[""]`, which also adds 1 each to the printed package total.
@@ -239,22 +240,18 @@ These are real defects, not design choices. Fixes are planned in [VISION Phase 0
 | The install script uses the **source** distro's package manager, not the target's | `internal/core/backup/restore.go`, `generateInstallScript` |
 | Package fetch commands are wrong for every family except Arch (versions pinned, wrong columns, wrong `ls`) | `internal/domain/constants.go` |
 | `~/.config` is listed but skipped because folders are not walked | `internal/core/backup/dotfile_scanner.go` |
-| Enabled custom units appear twice (once more as a `*.wants` symlink) and fail validation, so all automation is dropped | `internal/core/automation/scanner.go`, `backup.go` |
-| Automation files are never unpacked on restore, so the script's `sudo cp` lines fail. Because of `set -e`, the script stops at the first one, and cron restoration never runs | `internal/core/backup/restore.go`, `internal/core/automation/restore.go` |
-| Unguarded lines (Flatpak, snapd and yay bootstrap, `sudo cp`) also stop the whole script under `set -e` when they fail | `internal/core/generator/scripts.go`, `internal/core/automation/restore.go` |
+| Unguarded lines (the Flatpak, snapd and yay bootstrap) stop the whole script under `set -e` when they fail | `internal/core/generator/scripts.go` |
 | The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are `[""]` rather than absent. On Arch, `pacman -S snapd` fails (snapd is not in the official repos), which stops the script | `internal/platform/packages.go`, `internal/core/generator/scripts.go` |
 | The yay bootstrap runs `pacman -S yay`, but yay is only in the AUR, so it fails on plain Arch | `internal/core/generator/scripts.go` |
-| User crontabs are read only from Debian's `/var/spool/cron/crontabs/$USER`, which normally needs root; all of `/etc/crontab` and `/etc/cron.d` is captured, including package-provided files | `internal/domain/constants.go`, `internal/core/automation/scanner.go` |
+| All of `/etc/crontab` and every non-empty `/etc/cron.d` file are captured and restored, including package-provided files | `internal/core/automation/scanner.go` |
 | Keys are restored to the old machine's absolute paths (such as `/home/olduser/.ssh/...`), while dotfiles go to the new `$HOME`; a different username breaks key restore | `internal/core/backup/restore.go` |
 | The passphrase is echoed while typing | `internal/ui/backup_integration.go` |
 | `.npmrc` and shell history are stored in plain text, twice | `internal/domain/constants.go`, `unified_backup.go` |
-| Masked units (symlinks to `/dev/null` in `/etc/systemd/system`) are captured as empty custom units, so restore would write an empty unit file instead of masking the unit | `internal/core/automation/automation.go`, `internal/core/automation/restore.go` |
-| Package names, unit names and file paths are written unquoted into the install script, whose lines call `sudo` | `internal/core/generator/scripts.go`, `internal/core/automation/restore.go` |
+| Package names are written unquoted into the install script, whose lines call `sudo` | `internal/core/generator/scripts.go` |
 | Menu 4 (keys only) fails when `dist/` doesn't exist | `internal/ui/backup_integration.go`, `internal/core/backup/key.go` |
 | Pressing `q` in the menu prints "Invalid choice. Please select 1-5." | `internal/ui/orchestrator.go` |
 | The restore banner's date layout is `2006-01-09`, so the day always shows as `09` | `internal/core/backup/restore.go` |
 | `FetchPackages` records error output as package names: it uses `CombinedOutput`, and the `sh -c` pipelines have no `pipefail`, so with `pacman` missing the command still exits 0 and `sh: 1: pacman: not found` becomes a package | `internal/platform/packages.go` |
-| Timers are enabled by their name without `.timer`, so `systemctl enable --now cleanup` starts `cleanup.service` and never enables the timer | `internal/core/automation/restore.go` |
 | The Debian fetch command writes and deletes the fixed files `/tmp/all.txt` and `/tmp/manual.txt`, clobbering existing files and racing in a shared `/tmp` | `internal/domain/constants.go` |
 
 When you fix one of these, remove its row here in the same PR.
@@ -317,7 +314,7 @@ When you work on a feature or a fix and tests are relevant, write them **in the 
 - **Unit tests** cover one package's logic. Make them table-driven where it fits. Keep larger fixtures, such as os-release files or long recorded command output, in a `testdata/` folder next to the package; a few lines of fake output can stay inline in the test.
 - **Integration tests** cover a flow across packages, such as backup then restore. Name them `TestIntegration...`, put them in `*_integration_test.go` files, and start them with `if testing.Short() { t.Skip("integration test") }`. CI runs unit tests (`-short`) and integration tests (`-run '^TestIntegration'`) as separate steps, both with `-race` and `-shuffle=on`.
 - **Stay hermetic.** Never read the real `~/.ssh`, `~/.gnupg` or home folder, never write outside temporary folders, and use no network or `sudo`. `internal/testutil` provides `FakeHome`, `WorkDir` (generated files go to `dist/` in the current folder) and `FakePATH` (fake commands plus links to only the real tools you name, so host tools can't leak in).
-- **Seams.** Code that reads the host goes through an unexported package variable that tests can replace: `osReleaseFiles` (platform), `systemdDir` and the cron paths (automation), `detectDistro` and `runAutomationBackup` (backup), and `showOptions` (ui). Production code never reassigns them. Use the same pattern for new host access, and restore the old value with `t.Cleanup`.
+- **Seams.** Code that reads the host goes through an unexported package variable that tests can replace: `osReleaseFiles` (platform), `systemdDir` and the cron paths (automation), `detectDistro` and `runAutomationBackup` (backup), and `showOptions` (ui). Production code never reassigns them. Use the same pattern for new host access, and restore the old value with `t.Cleanup`. Host commands (`FetchPackages`, `crontab -l`) are found on PATH, so tests replace them with `FakePATH`; the automation tests' `fakeTree` empties PATH so the real `crontab` can never run.
 - **Known bugs** get a test for the *correct* behaviour that starts with `t.Skip("known bug (AGENTS.md §5): <row>; remove this skip in the PR that fixes it")`. Never assert buggy behaviour as correct. When you fix a bug, remove its skip and its §5 row in the same PR.
 - Go map order is random: check contents rather than order, or sort keys before comparing generated output.
 

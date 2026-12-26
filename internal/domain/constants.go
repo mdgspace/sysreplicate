@@ -9,7 +9,6 @@ const (
 	OsReleasePath            = "/etc/os-release"
 	RestoreScriptPath        = "dist/restored_packages_install.sh"
 	SystemdDirPath           = "/etc/systemd/system"
-	UserCronTemplatePath     = "/var/spool/cron/crontabs/%s"
 	SystemCrontabDefaultPath = "/etc/crontab"
 	CronDDirPath             = "/etc/cron.d"
 	UnifiedTarballBasePath   = "dist/unified-backup-%s.tar.gz"
@@ -57,8 +56,12 @@ var StandardKeyLocations = []string{
 	"~/.gnupg/",
 }
 
+// PackageManagedDirs hold units that come with the system: package folders,
+// and the Nix store that NixOS links every unit from.
 var PackageManagedDirs = []string{
 	"/usr/lib/systemd/system/",
 	"/lib/systemd/system/",
 	"/usr/share/systemd/",
+	"/nix/store/",
+	"/etc/static/",
 }

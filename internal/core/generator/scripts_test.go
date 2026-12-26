@@ -81,18 +81,25 @@ func TestGenerateInstallScriptFamilies(t *testing.T) {
 }
 
 func TestGenerateInstallScriptUnknownFamily(t *testing.T) {
-	lines := generate(t, "unknown", map[string][]string{
+	packages := map[string][]string{
 		"official_packages": {"curl"},
 		"flatpak_packages":  {"flathub\torg.mozilla.firefox"},
-	}, nil)
-	want := []string{
+	}
+	header := []string{
 		"#!/bin/bash",
 		"set -e",
 		"echo 'Starting package installation...'",
-		"echo 'Unsupported distro for script generation.'",
+		"echo 'Unsupported distro: skipping package installation.'",
 	}
-	if !slices.Equal(lines, want) {
-		t.Errorf("script = %q, want %q", lines, want)
+	if lines := generate(t, "unknown", packages, nil); !slices.Equal(lines, header) {
+		t.Errorf("script = %q, want %q", lines, header)
+	}
+
+	data := &domain.AutomationData{UserCronjobs: []domain.Cronjob{{Content: "0 * * * * echo hi\n", Type: "user"}}}
+	want := append(header, "", "echo 'Restoring automation files...'")
+	want = append(want, automation.GenerateRestorationCommands(data)...)
+	if lines := generate(t, "unknown", packages, data); !slices.Equal(lines, want) {
+		t.Errorf("script with automation = %q, want %q", lines, want)
 	}
 }
 
@@ -155,13 +162,18 @@ func TestGenerateInstallScriptOptionalManagersUseFamilyCommand(t *testing.T) {
 func TestGenerateInstallScriptAutomation(t *testing.T) {
 	data := &domain.AutomationData{
 		SystemDServices: []domain.SystemDUnit{
-			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", UnitType: "service"},
+			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", Content: "[Service]\n", UnitType: "service"},
 		},
 		UserCronjobs: []domain.Cronjob{
-			{Path: "/var/spool/cron/crontabs/alice", Type: "user"},
+			{Content: "0 * * * * echo hi\n", Type: "user"},
 		},
 	}
-	lines := generate(t, "arch", map[string][]string{"official_packages": {"vim"}}, data)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "install.sh")
+	if err := GenerateInstallScript("arch", map[string][]string{"official_packages": {"vim"}}, data, path); err != nil {
+		t.Fatalf("GenerateInstallScript: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(testutil.ReadFile(t, path), "\n"), "\n")
 
 	// The automation commands come last, after a blank line and a banner.
 	want := append([]string{"", "echo 'Restoring automation files...'"}, automation.GenerateRestorationCommands(data)...)
@@ -172,13 +184,51 @@ func TestGenerateInstallScriptAutomation(t *testing.T) {
 		t.Errorf("script ends with\n%q\nwant\n%q", got, want)
 	}
 
+	// The files the commands copy sit beside the script.
+	for file, content := range map[string]string{
+		"automation/systemd/backup.service": "[Service]\n",
+		"automation/cron/user-crontab":      "0 * * * * echo hi\n",
+	} {
+		if got := testutil.ReadFile(t, filepath.Join(dir, file)); got != content {
+			t.Errorf("%s = %q, want %q", file, got, content)
+		}
+	}
+
 	for name, noAutomation := range map[string]*domain.AutomationData{"nil": nil, "empty": {}} {
 		t.Run(name+" automation", func(t *testing.T) {
-			lines := generate(t, "arch", map[string][]string{"official_packages": {"vim"}}, noAutomation)
-			if slices.Contains(lines, "echo 'Restoring automation files...'") {
+			dir := t.TempDir()
+			if err := GenerateInstallScript("arch", map[string][]string{"official_packages": {"vim"}}, noAutomation, filepath.Join(dir, "install.sh")); err != nil {
+				t.Fatalf("GenerateInstallScript: %v", err)
+			}
+			if strings.Contains(testutil.ReadFile(t, filepath.Join(dir, "install.sh")), "Restoring automation files") {
 				t.Errorf("automation section written for %s data", name)
 			}
+			if _, err := os.Lstat(filepath.Join(dir, "automation")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("automation folder written for %s data (Lstat error %v)", name, err)
+			}
 		})
+	}
+}
+
+func TestGenerateInstallScriptAutomationFilesError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can delete files in a read-only folder")
+	}
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "automation", "systemd")
+	testutil.WriteFile(t, filepath.Join(locked, "old.service"), "", 0o600)
+	if err := os.Chmod(locked, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:gosec // lets t.TempDir clean up the folder
+
+	path := filepath.Join(dir, "install.sh")
+	data := &domain.AutomationData{SystemDServices: []domain.SystemDUnit{{Name: "backup.service", UnitType: "service"}}}
+	if err := GenerateInstallScript("arch", nil, data, path); err == nil {
+		t.Fatal("GenerateInstallScript returned no error when the automation files couldn't be written")
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("script %s was left behind without its automation files (Lstat error %v)", path, err)
 	}
 }
 
