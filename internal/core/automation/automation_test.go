@@ -61,6 +61,8 @@ func TestIsCustomSystemDUnit(t *testing.T) {
 	dir := t.TempDir()
 	regular := filepath.Join(dir, "backup.service")
 	testutil.WriteFile(t, regular, serviceUnit, 0o644)
+	elsewhere := filepath.Join(t.TempDir(), "linked.service")
+	testutil.WriteFile(t, elsewhere, serviceUnit, 0o644)
 
 	tests := []struct {
 		name   string
@@ -72,8 +74,13 @@ func TestIsCustomSystemDUnit(t *testing.T) {
 		{"link into /usr/lib/systemd/system", "sshd.service", "/usr/lib/systemd/system/sshd.service", false},
 		{"link into /lib/systemd/system", "cron.service", "/lib/systemd/system/cron.service", false},
 		{"link into /usr/share/systemd", "tmp.mount", "/usr/share/systemd/tmp.mount", false},
-		{"link to a custom unit", "alias.service", regular, true},
+		{"link to a unit in another folder", "linked.service", elsewhere, true},
 		{"dangling link outside package dirs", "gone.service", "/opt/units/gone.service", true},
+		{"alias of a unit in the same folder", "alias.service", regular, false},
+		{"relative alias", "alias2.service", "backup.service", false},
+		{"masked unit", "bluetooth.service", "/dev/null", false},
+		{"NixOS unit in the Nix store", "nix-sshd.service", "/nix/store/abc-unit-sshd.service/sshd.service", false},
+		{"NixOS unit in /etc/static", "nscd.service", "/etc/static/systemd/system/nscd.service", false},
 	}
 	am := &AutomationManager{}
 	for _, tt := range tests {
@@ -296,6 +303,8 @@ func writeUnitTree(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.service.d", "override.conf"), "[Service]\nNice=10\n", 0o644)
 	testutil.WriteFile(t, filepath.Join(systemdDir, "docker.socket"), "[Socket]\n", 0o644)
 	testutil.WriteFile(t, filepath.Join(systemdDir, "README"), "notes\n", 0o644)
+	// Ignored: systemd doesn't load units from subfolders.
+	testutil.WriteFile(t, filepath.Join(systemdDir, "old", "legacy.service"), serviceUnit, 0o644)
 	// Package-managed: links into the distro's unit folders.
 	symlink(t, "/usr/lib/systemd/system/sshd.service", filepath.Join(systemdDir, "sshd.service"))
 	symlink(t, "/lib/systemd/system/getty@.service", filepath.Join(systemdDir, "getty.target.wants", "getty@tty1.service"))
@@ -337,13 +346,30 @@ func TestDetectSystemDUnitsMissingFolder(t *testing.T) {
 	}
 }
 
-func TestDetectSystemDUnitsEnabledUnitOnce(t *testing.T) {
-	t.Skip("known bug (AGENTS.md §5): Enabled custom units appear twice (once more as a *.wants symlink) and fail validation, so all automation is dropped; remove this skip in the PR that fixes it")
-
+func TestDetectSystemDUnitsUnreadableFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read any folder")
+	}
 	fakeTree(t)
 	writeUnitTree(t)
-	// What `systemctl enable backup.service` creates.
+	if err := os.Chmod(systemdDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(systemdDir, 0o700) }) //nolint:gosec // lets t.TempDir clean up the folder
+
+	if _, _, err := (&AutomationManager{}).detectSystemDUnits(); err == nil {
+		t.Error("detectSystemDUnits() on an unreadable folder returned no error")
+	}
+}
+
+func TestDetectSystemDUnitsEnabledUnitOnce(t *testing.T) {
+	fakeTree(t)
+	writeUnitTree(t)
+	// What `systemctl enable` creates for each kind of [Install] section.
 	symlink(t, filepath.Join(systemdDir, "backup.service"), filepath.Join(systemdDir, "multi-user.target.wants", "backup.service"))
+	symlink(t, filepath.Join(systemdDir, "backup.service"), filepath.Join(systemdDir, "default.target.wants", "backup.service"))
+	symlink(t, filepath.Join(systemdDir, "backup.timer"), filepath.Join(systemdDir, "timers.target.wants", "backup.timer"))
+	symlink(t, filepath.Join(systemdDir, "custom.target"), filepath.Join(systemdDir, "graphical.target.requires", "custom.target"))
 
 	am := &AutomationManager{}
 	services, timers, err := am.detectSystemDUnits()
@@ -353,34 +379,79 @@ func TestDetectSystemDUnitsEnabledUnitOnce(t *testing.T) {
 	if got, want := unitNames(services), []string{"backup.service", "custom.target"}; !slices.Equal(got, want) {
 		t.Errorf("services = %q, want %q", got, want)
 	}
+	if got, want := unitNames(timers), []string{"backup.timer"}; !slices.Equal(got, want) {
+		t.Errorf("timers = %q, want %q", got, want)
+	}
+	for _, unit := range append(services, timers...) {
+		if !unit.IsEnabled {
+			t.Errorf("%s is not marked enabled", unit.Name)
+		}
+	}
 	data := &domain.AutomationData{SystemDServices: services, SystemDTimers: timers}
 	if err := am.ValidateAutomationData(data); err != nil {
 		t.Errorf("ValidateAutomationData: %v", err)
 	}
 }
 
-func TestDetectSystemDUnitsMaskedUnit(t *testing.T) {
-	t.Skip("known bug (AGENTS.md §5): Masked units (symlinks to /dev/null in /etc/systemd/system) are captured as empty custom units, so restore would write an empty unit file instead of masking the unit; remove this skip in the PR that fixes it")
-
+func TestDetectSystemDUnitsEnabledStatePerUnit(t *testing.T) {
 	fakeTree(t)
-	masked := filepath.Join(systemdDir, "bluetooth.service")
-	symlink(t, "/dev/null", masked)
+	writeUnitTree(t)
+	symlink(t, filepath.Join(systemdDir, "backup.timer"), filepath.Join(systemdDir, "timers.target.upholds", "backup.timer"))
+	// What `systemctl link` creates: the unit is known to systemd, not enabled.
+	linked := filepath.Join(t.TempDir(), "app.service")
+	testutil.WriteFile(t, linked, serviceUnit, 0o644)
+	symlink(t, linked, filepath.Join(systemdDir, "app.service"))
 
-	am := &AutomationManager{}
-	services, timers, err := am.detectSystemDUnits()
+	services, timers, err := (&AutomationManager{}).detectSystemDUnits()
 	if err != nil {
 		t.Fatalf("detectSystemDUnits: %v", err)
 	}
-	cmds := GenerateRestorationCommands(&domain.AutomationData{SystemDServices: services, SystemDTimers: timers})
-
-	if i := slices.IndexFunc(cmds, copiesTo(masked)); i >= 0 {
-		t.Errorf("restore copies a file over the masked unit: %q", cmds[i])
+	for _, unit := range append(services, timers...) {
+		if want := unit.Name == "backup.timer"; unit.IsEnabled != want {
+			t.Errorf("%s IsEnabled = %v, want %v", unit.Name, unit.IsEnabled, want)
+		}
 	}
-	masks := slices.ContainsFunc(cmds, func(cmd string) bool {
-		return strings.Contains(cmd, "systemctl mask") && strings.Contains(cmd, "bluetooth.service")
-	})
-	if !masks {
-		t.Errorf("restore doesn't mask bluetooth.service: %q", cmds)
+}
+
+func TestDetectSystemDUnitsSkipsMaskedUnitsAndAliases(t *testing.T) {
+	fakeTree(t)
+	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.service"), serviceUnit, 0o644)
+	testutil.WriteFile(t, filepath.Join(systemdDir, "my-dm.service"), serviceUnit, 0o644)
+	// What `systemctl mask bluetooth` and Alias= lines in [Install] create; an
+	// alias, relative or absolute, means its unit is enabled.
+	symlink(t, "/dev/null", filepath.Join(systemdDir, "bluetooth.service"))
+	symlink(t, filepath.Join(systemdDir, "backup.service"), filepath.Join(systemdDir, "nightly.service"))
+	symlink(t, "my-dm.service", filepath.Join(systemdDir, "display-manager.service"))
+
+	services, timers, err := (&AutomationManager{}).detectSystemDUnits()
+	if err != nil {
+		t.Fatalf("detectSystemDUnits: %v", err)
+	}
+	units := append(services, timers...)
+	if got, want := unitNames(units), []string{"backup.service", "my-dm.service"}; !slices.Equal(got, want) {
+		t.Errorf("units = %q, want only %q", got, want)
+	}
+	for _, unit := range units {
+		if !unit.IsEnabled {
+			t.Errorf("%s has an alias but is not marked enabled", unit.Name)
+		}
+	}
+}
+
+func TestDetectSystemDUnitsSkipsSnapUnits(t *testing.T) {
+	fakeTree(t)
+	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.service"), serviceUnit, 0o644)
+	// What snapd writes for `snap install lxd`.
+	snapUnit := "[Unit]\nDescription=Service for snap application lxd.daemon\nRequires=snap-lxd-24322.mount\nX-Snappy=yes\n\n[Service]\nExecStart=/usr/bin/snap run lxd.daemon\n"
+	testutil.WriteFile(t, filepath.Join(systemdDir, "snap.lxd.daemon.service"), snapUnit, 0o644)
+	symlink(t, filepath.Join(systemdDir, "snap.lxd.daemon.service"), filepath.Join(systemdDir, "multi-user.target.wants", "snap.lxd.daemon.service"))
+
+	services, _, err := (&AutomationManager{}).detectSystemDUnits()
+	if err != nil {
+		t.Fatalf("detectSystemDUnits: %v", err)
+	}
+	if got, want := unitNames(services), []string{"backup.service"}; !slices.Equal(got, want) {
+		t.Errorf("services = %q, want only %q", got, want)
 	}
 }
 

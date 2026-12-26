@@ -2,6 +2,7 @@ package automation
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/mdgspace/sysreplicate/internal/domain"
@@ -84,23 +85,24 @@ func (am *AutomationManager) DetectAutomation() (*domain.AutomationData, error) 
 	return data, nil
 }
 
-// isCustomSystemDUnit reports whether a unit file is custom: a regular file, or a
-// symlink that doesn't point into a package-managed directory.
+// isCustomSystemDUnit reports whether a unit file is one the user wrote: a
+// regular file, or a symlink to a file outside the package-managed folders.
+// Masked units (links to /dev/null) and aliases (links to another unit in the
+// same folder, which is backed up on its own) are not.
 func (am *AutomationManager) isCustomSystemDUnit(filePath string) bool {
-	// Check if it's a symlink
 	linkInfo, err := os.Lstat(filePath)
 	if err != nil {
 		return false
 	}
-
-	// If it's not a symlink, it's custom
 	if linkInfo.Mode()&os.ModeSymlink == 0 {
 		return true
 	}
 
-	// If it's a symlink, check if it points to package-managed directory
-	target, err := os.Readlink(filePath)
+	target, err := linkTarget(filePath)
 	if err != nil {
+		return false
+	}
+	if target == os.DevNull || filepath.Dir(target) == filepath.Dir(filePath) {
 		return false
 	}
 
@@ -113,17 +115,22 @@ func (am *AutomationManager) isCustomSystemDUnit(filePath string) bool {
 	return true
 }
 
+// linkTarget returns the absolute, cleaned target of the symlink at path.
+func linkTarget(path string) (string, error) {
+	target, err := os.Readlink(path)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	return filepath.Clean(target), nil
+}
+
 func (am *AutomationManager) readFileContent(filePath string) (string, error) {
 	content, err := os.ReadFile(filePath)
 	if err != nil {
 		return "", err
 	}
 	return string(content), nil
-}
-
-// getSystemDUnitStatus checks if a SystemD unit is enabled and active
-func (am *AutomationManager) getSystemDUnitStatus(unitName string) (bool, bool) {
-	///TODO(@jaadu): getSystemDUnitStatus checks if a SystemD unit is enabled and active: THIS IS A Simplified implementation you should use SYSTEMCTL COMMANDS in better implementation
-	//AS enabled services logic is different
-	return false, false
 }

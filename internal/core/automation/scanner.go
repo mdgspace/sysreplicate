@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,64 +23,97 @@ var (
 	cronDDir         = domain.CronDDirPath
 )
 
+// detectSystemDUnits reads the unit files at the top of /etc/systemd/system.
+// Subfolders hold drop-ins and the links `systemctl enable` makes, which only
+// tell which units are enabled.
 func (am *AutomationManager) detectSystemDUnits() ([]SystemDUnit, []SystemDUnit, error) {
 	var services []SystemDUnit
 	var timers []SystemDUnit
 
-	if _, err := os.Stat(systemdDir); os.IsNotExist(err) {
+	entries, err := os.ReadDir(systemdDir)
+	if errors.Is(err, os.ErrNotExist) {
 		Log.Warn("SystemD directory %s does not exist, skipping SystemD detection", systemdDir)
 		return services, timers, nil
 	}
-	err := filepath.Walk(systemdDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		if !am.isCustomSystemDUnit(path) {
-			return nil
-		}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to scan SystemD directory: %w", err)
+	}
 
-		ext := filepath.Ext(path)
-		if len(ext) <= 1 {
-			return nil
+	enabled := enabledUnits(entries)
+	for _, entry := range entries {
+		unitName := entry.Name()
+		ext := filepath.Ext(unitName)
+		if entry.IsDir() || (ext != ".service" && ext != ".timer" && ext != ".target") {
+			continue
 		}
-		unitName := filepath.Base(path)
+		path := filepath.Join(systemdDir, unitName)
+		if !am.isCustomSystemDUnit(path) {
+			continue
+		}
 
 		content, err := am.readFileContent(path)
 		if err != nil {
 			Log.Warn("Could not read SystemD unit %s: %v", path, err)
-			return nil
+			continue
 		}
-		isEnabled, isActive := am.getSystemDUnitStatus(unitName)
+		if isSnapUnit(content) {
+			continue
+		}
 
 		unit := domain.SystemDUnit{
 			Name:      unitName,
 			Path:      path,
 			Content:   content,
-			UnitType:  ext[1:], // Remove the dot
-			IsEnabled: isEnabled,
-			IsActive:  isActive,
+			UnitType:  ext[1:],
+			IsEnabled: enabled[unitName],
 		}
-
-		switch ext {
-		case ".service":
-			services = append(services, unit)
-		case ".timer":
+		if ext == ".timer" {
 			timers = append(timers, unit)
-		case ".target":
+		} else {
 			services = append(services, unit)
 		}
-
-		return nil
-	})
-
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to scan SystemD directory: %w", err)
 	}
 
 	return services, timers, nil
+}
+
+// enabledUnits returns the names `systemctl enable` linked: from the *.wants,
+// *.requires and *.upholds folders, and the units that aliases point to.
+func enabledUnits(entries []os.DirEntry) map[string]bool {
+	enabled := make(map[string]bool)
+	for _, entry := range entries {
+		path := filepath.Join(systemdDir, entry.Name())
+		if entry.Type()&os.ModeSymlink != 0 {
+			if target, err := linkTarget(path); err == nil && filepath.Dir(target) == filepath.Dir(path) {
+				enabled[filepath.Base(target)] = true
+			}
+			continue
+		}
+		ext := filepath.Ext(entry.Name())
+		if !entry.IsDir() || (ext != ".wants" && ext != ".requires" && ext != ".upholds") {
+			continue
+		}
+		links, err := os.ReadDir(path)
+		if err != nil {
+			Log.Warn("Could not read %s: %v", path, err)
+			continue
+		}
+		for _, link := range links {
+			enabled[link.Name()] = true
+		}
+	}
+	return enabled
+}
+
+// isSnapUnit reports whether snapd wrote the unit. snapd writes it again, for
+// the new revision, when the snap is installed on the new system.
+func isSnapUnit(content string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		if strings.TrimSpace(line) == "X-Snappy=yes" {
+			return true
+		}
+	}
+	return false
 }
 
 // ///detectCronjobs scans for cron job files
