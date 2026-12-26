@@ -17,20 +17,30 @@ import (
 )
 
 // fakeTree points the scanners at an empty temporary root for one test and
-// returns the root. Unit files go under root/etc/systemd/system, cron files
-// under root/etc and root/var/spool/cron/crontabs.
+// returns the root. Unit files go under root/etc/systemd/system and cron files
+// under root/etc. PATH is emptied, so there is no crontab command unless the
+// test adds one with fakeCrontab.
 func fakeTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	saved := []string{systemdDir, userCronTemplate, systemCrontab, cronDDir}
+	saved := []string{systemdDir, systemCrontab, cronDDir}
 	systemdDir = filepath.Join(root, "etc", "systemd", "system")
-	userCronTemplate = filepath.Join(root, "var", "spool", "cron", "crontabs") + "/%s"
 	systemCrontab = filepath.Join(root, "etc", "crontab")
 	cronDDir = filepath.Join(root, "etc", "cron.d")
 	t.Cleanup(func() {
-		systemdDir, userCronTemplate, systemCrontab, cronDDir = saved[0], saved[1], saved[2], saved[3]
+		systemdDir, systemCrontab, cronDDir = saved[0], saved[1], saved[2]
 	})
+	testutil.FakePATH(t, nil)
 	return root
+}
+
+// fakeCrontab puts a crontab command on PATH that runs script when called as
+// `crontab -l` and fails otherwise.
+func fakeCrontab(t *testing.T, script string) {
+	t.Helper()
+	testutil.FakePATH(t, map[string]string{
+		"crontab": "#!/bin/sh\n[ \"$*\" = -l ] || exit 99\n" + script,
+	})
 }
 
 func symlink(t *testing.T, target, link string) {
@@ -158,7 +168,7 @@ func sampleData() *domain.AutomationData {
 			{Name: "cleanup.timer", Path: "/etc/systemd/system/cleanup.timer", Content: timerUnit, UnitType: "timer", IsEnabled: true},
 		},
 		UserCronjobs: []domain.Cronjob{
-			{Path: "/var/spool/cron/crontabs/alice", Content: "0 * * * * echo hi\n", Type: "user"},
+			{Content: "0 * * * * echo hi\n", Type: "user"},
 		},
 		SystemCronjobs: []domain.Cronjob{
 			{Path: "/etc/crontab", Content: "30 2 * * * root /usr/local/bin/backup-photos\n", Type: "system"},
@@ -560,11 +570,8 @@ func TestDetectSystemDUnitsSkipsSnapUnits(t *testing.T) {
 }
 
 func TestDetectCronjobs(t *testing.T) {
-	root := fakeTree(t)
-	crontabs := filepath.Join(root, "var", "spool", "cron", "crontabs")
-	userCron := "# m h dom mon dow command\n0 * * * * echo hi\n"
-	testutil.WriteFile(t, filepath.Join(crontabs, "alice"), userCron, 0o600)
-	testutil.WriteFile(t, filepath.Join(crontabs, "bob"), "0 0 * * * echo bob\n", 0o600)
+	fakeTree(t)
+	fakeCrontab(t, "printf '# m h dom mon dow command\\n0 * * * * echo hi\\n'\n")
 	systemCron := "SHELL=/bin/sh\n30 2 * * * root /usr/local/bin/backup-photos\n"
 	testutil.WriteFile(t, systemCrontab, systemCron, 0o644)
 	cronD := "0 3 * * * root /usr/local/bin/backup\n"
@@ -573,13 +580,13 @@ func TestDetectCronjobs(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(cronDDir, "placeholder"), "# nothing here\n\n   \n", 0o644)
 	testutil.WriteFile(t, filepath.Join(cronDDir, "nested", "job"), cronD, 0o644)
 
-	user, system, err := (&AutomationManager{username: "alice"}).detectCronjobs()
+	user, system, err := (&AutomationManager{}).detectCronjobs()
 	if err != nil {
 		t.Fatalf("detectCronjobs: %v", err)
 	}
 
 	wantUser := []domain.Cronjob{
-		{Path: filepath.Join(crontabs, "alice"), Content: userCron, Type: "user"},
+		{Content: "# m h dom mon dow command\n0 * * * * echo hi\n", Type: "user"},
 	}
 	if !slices.Equal(user, wantUser) {
 		t.Errorf("user cronjobs = %+v, want %+v", user, wantUser)
@@ -593,18 +600,57 @@ func TestDetectCronjobs(t *testing.T) {
 	}
 }
 
-func TestDetectCronjobsCommentOnlyUserCrontab(t *testing.T) {
-	root := fakeTree(t)
-	// What `crontab -e` leaves behind when every job is deleted or disabled.
-	commentsOnly := "# Edit this file to introduce tasks to be run by cron.\n#\n# 0 5 * * 1 tar -zcf /var/backups/home.tgz /home/\n\n   \n"
-	testutil.WriteFile(t, filepath.Join(root, "var", "spool", "cron", "crontabs", "carol"), commentsOnly, 0o600)
-
-	user, _, err := (&AutomationManager{username: "carol"}).detectCronjobs()
-	if err != nil {
-		t.Fatalf("detectCronjobs: %v", err)
+func TestDetectCronjobsUserCrontab(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string // empty means no crontab command at all
+	}{
+		{"no cron installed", ""},
+		{"no crontab yet", "echo 'no crontab for alice' >&2\nexit 1\n"},
+		{"no crontab yet, BusyBox", "echo \"crontab: can't open 'alice': No such file or directory\" >&2\nexit 1\n"},
+		// What `crontab -e` leaves behind when every job is deleted or disabled.
+		{"only comments", "printf '# Edit this file to introduce tasks.\\n#\\n# 0 5 * * 1 tar -zcf /var/backups/home.tgz /home/\\n\\n   \\n'\n"},
+		{"not allowed to use cron", "echo 'You (alice) are not allowed to use this program (crontab)' >&2\nexit 1\n"},
 	}
-	if len(user) != 0 {
-		t.Errorf("user cronjobs = %+v, want none for a crontab of only comments", user)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTree(t)
+			if tt.script != "" {
+				fakeCrontab(t, tt.script)
+			}
+			testutil.WriteFile(t, systemCrontab, "30 2 * * * root /usr/local/bin/backup\n", 0o644)
+
+			user, system, err := (&AutomationManager{}).detectCronjobs()
+			if err != nil {
+				t.Fatalf("detectCronjobs: %v", err)
+			}
+			if len(user) != 0 {
+				t.Errorf("user cronjobs = %+v, want none", user)
+			}
+			if len(system) != 1 {
+				t.Errorf("system cronjobs = %+v, want /etc/crontab despite the user crontab", system)
+			}
+		})
+	}
+}
+
+func TestReadUserCrontabErrors(t *testing.T) {
+	fakeTree(t)
+	if content, err := readUserCrontab(); content != "" || err != nil {
+		t.Errorf("readUserCrontab() without crontab = (%q, %v), want nothing and no error", content, err)
+	}
+
+	fakeCrontab(t, "echo 'You (alice) are not allowed to use this program (crontab)' >&2\nexit 1\n")
+	_, err := readUserCrontab()
+	if err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Errorf("readUserCrontab() error = %v, want one that quotes crontab's message", err)
+	}
+
+	for _, message := range []string{"No crontab for alice", "crontab: can't open 'alice': No such file or directory"} {
+		fakeCrontab(t, "echo \""+message+"\" >&2\nexit 1\n")
+		if content, err := readUserCrontab(); content != "" || err != nil {
+			t.Errorf("readUserCrontab() after %q = (%q, %v), want no crontab and no error", message, content, err)
+		}
 	}
 }
 
@@ -618,7 +664,7 @@ func TestDetectCronjobsTypesByFolder(t *testing.T) {
 	testutil.WriteFile(t, systemCrontab, job, 0o644)
 	testutil.WriteFile(t, filepath.Join(cronDDir, "backup"), job, 0o644)
 
-	_, system, err := (&AutomationManager{username: "alice"}).detectCronjobs()
+	_, system, err := (&AutomationManager{}).detectCronjobs()
 	if err != nil {
 		t.Fatalf("detectCronjobs: %v", err)
 	}
@@ -633,18 +679,17 @@ func TestDetectCronjobsTypesByFolder(t *testing.T) {
 
 func TestDetectCronjobsNothingThere(t *testing.T) {
 	fakeTree(t)
-	user, system, err := (&AutomationManager{username: "alice"}).detectCronjobs()
+	user, system, err := (&AutomationManager{}).detectCronjobs()
 	if err != nil || len(user) != 0 || len(system) != 0 {
 		t.Errorf("detectCronjobs() = (%v, %v, %v), want nothing and no error", user, system, err)
 	}
 }
 
 func TestDetectAutomation(t *testing.T) {
-	root := fakeTree(t)
+	fakeTree(t)
 	writeUnitTree(t)
-	testutil.WriteFile(t, filepath.Join(root, "var", "spool", "cron", "crontabs", "alice"), "0 * * * * echo hi\n", 0o600)
+	fakeCrontab(t, "echo '0 * * * * echo hi'\n")
 	testutil.WriteFile(t, filepath.Join(cronDDir, "backup"), "0 3 * * * root /usr/local/bin/backup\n", 0o644)
-	t.Setenv("USER", "alice")
 
 	am := NewAutomationManager()
 	data, err := am.DetectAutomation()
@@ -662,18 +707,5 @@ func TestDetectAutomation(t *testing.T) {
 	}
 	if err := am.ValidateAutomationData(data); err != nil {
 		t.Errorf("detected data fails validation: %v", err)
-	}
-}
-
-func TestNewAutomationManagerUsername(t *testing.T) {
-	t.Setenv("USER", "alice")
-	t.Setenv("USERNAME", "bob")
-	if got := NewAutomationManager().username; got != "alice" {
-		t.Errorf("username = %q, want alice from $USER", got)
-	}
-
-	t.Setenv("USER", "")
-	if got := NewAutomationManager().username; got != "bob" {
-		t.Errorf("username = %q, want bob from $USERNAME when $USER is empty", got)
 	}
 }

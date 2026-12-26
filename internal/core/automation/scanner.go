@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -17,10 +18,9 @@ type AutomationData = domain.AutomationData
 // Paths the scanners read. They are variables only so tests can point the
 // scanners at a fake tree; production code never changes them.
 var (
-	systemdDir       = domain.SystemdDirPath
-	userCronTemplate = domain.UserCronTemplatePath
-	systemCrontab    = domain.SystemCrontabDefaultPath
-	cronDDir         = domain.CronDDirPath
+	systemdDir    = domain.SystemdDirPath
+	systemCrontab = domain.SystemCrontabDefaultPath
+	cronDDir      = domain.CronDDirPath
 )
 
 // detectSystemDUnits reads the unit files at the top of /etc/systemd/system.
@@ -116,29 +116,17 @@ func isSnapUnit(content string) bool {
 	return false
 }
 
-// ///detectCronjobs scans for cron job files
+// detectCronjobs reads the user's crontab with `crontab -l`, which works on
+// every distro without root, and the system cron files.
 func (am *AutomationManager) detectCronjobs() ([]domain.Cronjob, []domain.Cronjob, error) {
 	var userCronjobs []domain.Cronjob
 	var systemCronjobs []domain.Cronjob
 
-	userCronPath := fmt.Sprintf(userCronTemplate, am.username)
-	if content, err := am.readFileContent(userCronPath); err == nil {
-		lines := strings.Split(content, "\n")
-		var filteredLines []string
-		for _, line := range lines {
-			line = strings.TrimSpace(line)
-			if line != "" && !strings.HasPrefix(line, "#") {
-				filteredLines = append(filteredLines, line)
-			}
-		}
-
-		if len(filteredLines) > 0 {
-			userCronjobs = append(userCronjobs, domain.Cronjob{
-				Path:    userCronPath,
-				Content: content,
-				Type:    "user",
-			})
-		}
+	content, err := readUserCrontab()
+	if err != nil {
+		Log.Warn("Could not read your crontab: %v", err)
+	} else if hasEntries(content) {
+		userCronjobs = append(userCronjobs, domain.Cronjob{Content: content, Type: "user"})
 	}
 
 	systemCronPaths := []string{
@@ -156,32 +144,59 @@ func (am *AutomationManager) detectCronjobs() ([]domain.Cronjob, []domain.Cronjo
 	}
 
 	for _, cronPath := range systemCronPaths {
-		if content, err := am.readFileContent(cronPath); err == nil {
-			lines := strings.Split(content, "\n")
-			var filteredLines []string
-			for _, line := range lines {
-				line = strings.TrimSpace(line)
-				if line != "" && !strings.HasPrefix(line, "#") {
-					filteredLines = append(filteredLines, line)
-				}
+		if content, err := am.readFileContent(cronPath); err == nil && hasEntries(content) {
+			cronType := "system"
+			if strings.HasPrefix(cronPath, cronDDir+"/") {
+				cronType = "cron_d"
 			}
 
-			if len(filteredLines) > 0 {
-				cronType := "system"
-				if strings.HasPrefix(cronPath, cronDDir+"/") {
-					cronType = "cron_d"
-				}
-
-				systemCronjobs = append(systemCronjobs, domain.Cronjob{
-					Path:    cronPath,
-					Content: content,
-					Type:    cronType,
-				})
-			}
+			systemCronjobs = append(systemCronjobs, domain.Cronjob{
+				Path:    cronPath,
+				Content: content,
+				Type:    cronType,
+			})
 		}
 	}
 
 	return userCronjobs, systemCronjobs, nil
+}
+
+// readUserCrontab returns the output of `crontab -l`, or "" when the user has
+// no crontab or no cron is installed.
+func readUserCrontab() (string, error) {
+	output, err := exec.Command("crontab", "-l").Output()
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return string(output), nil
+	case errors.Is(err, exec.ErrNotFound):
+		return "", nil
+	case errors.As(err, &exitErr) && isNoCrontabMessage(exitErr.Stderr):
+		return "", nil
+	case errors.As(err, &exitErr):
+		return "", fmt.Errorf("crontab -l: %w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+	default:
+		return "", fmt.Errorf("crontab -l: %w", err)
+	}
+}
+
+// isNoCrontabMessage reports whether crontab failed only because the user has
+// no crontab: "no crontab for alice" from cronie and Debian cron, or "can't
+// open 'alice': No such file or directory" from BusyBox.
+func isNoCrontabMessage(stderr []byte) bool {
+	message := strings.ToLower(string(stderr))
+	return strings.Contains(message, "no crontab for") || strings.Contains(message, "no such file or directory")
+}
+
+// hasEntries reports whether a cron file has a line that isn't blank or a comment.
+func hasEntries(content string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			return true
+		}
+	}
+	return false
 }
 
 func (am *AutomationManager) dirExists(path string) bool {

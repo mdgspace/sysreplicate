@@ -61,7 +61,7 @@ func fixtureAutomation() *domain.AutomationData {
 		}},
 		SystemDTimers: []domain.SystemDUnit{},
 		UserCronjobs: []domain.Cronjob{{
-			Path: "/var/spool/cron/crontabs/alice", Content: "0 * * * * echo hi\n", Type: "user",
+			Content: "0 * * * * echo hi\n", Type: "user",
 		}},
 		SystemCronjobs: []domain.Cronjob{},
 	}

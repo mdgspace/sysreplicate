@@ -11,20 +11,12 @@ import (
 
 var Log = util.NewLogger(util.InfoLevel)
 
-type AutomationManager struct {
-	username string
-}
+type AutomationManager struct{}
 
 func NewAutomationManager() *AutomationManager {
-	username := os.Getenv("USER")
-	if username == "" {
-		username = os.Getenv("USERNAME")
-	}
-
-	return &AutomationManager{
-		username: username,
-	}
+	return &AutomationManager{}
 }
+
 func (am *AutomationManager) DetectAutomation() (*domain.AutomationData, error) {
 	Log.Info("Detecting automation files...")
 
@@ -69,10 +61,7 @@ func (am *AutomationManager) DetectAutomation() (*domain.AutomationData, error) 
 	}
 
 	if len(data.UserCronjobs) > 0 {
-		Log.Debug("User Cronjobs found:")
-		for _, cronjob := range data.UserCronjobs {
-			Log.Debug("  - %s", cronjob.Path)
-		}
+		Log.Debug("User crontab found (crontab -l)")
 	}
 
 	if len(data.SystemCronjobs) > 0 {

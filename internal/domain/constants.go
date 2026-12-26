@@ -9,7 +9,6 @@ const (
 	OsReleasePath            = "/etc/os-release"
 	RestoreScriptPath        = "dist/restored_packages_install.sh"
 	SystemdDirPath           = "/etc/systemd/system"
-	UserCronTemplatePath     = "/var/spool/cron/crontabs/%s"
 	SystemCrontabDefaultPath = "/etc/crontab"
 	CronDDirPath             = "/etc/cron.d"
 	UnifiedTarballBasePath   = "dist/unified-backup-%s.tar.gz"
