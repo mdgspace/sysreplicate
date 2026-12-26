@@ -150,11 +150,11 @@ func TestValidateAutomationData(t *testing.T) {
 func sampleData() *domain.AutomationData {
 	return &domain.AutomationData{
 		SystemDServices: []domain.SystemDUnit{
-			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", Content: serviceUnit, UnitType: "service"},
+			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", Content: serviceUnit, UnitType: "service", IsEnabled: true},
 			{Name: "custom.target", Path: "/etc/systemd/system/custom.target", Content: targetUnit, UnitType: "target"},
 		},
 		SystemDTimers: []domain.SystemDUnit{
-			{Name: "cleanup.timer", Path: "/etc/systemd/system/cleanup.timer", Content: timerUnit, UnitType: "timer"},
+			{Name: "cleanup.timer", Path: "/etc/systemd/system/cleanup.timer", Content: timerUnit, UnitType: "timer", IsEnabled: true},
 		},
 		UserCronjobs: []domain.Cronjob{
 			{Path: "/var/spool/cron/crontabs/alice", Content: "0 * * * * echo hi\n", Type: "user"},
@@ -199,7 +199,7 @@ func TestGenerateRestorationCommands(t *testing.T) {
 			}
 		}
 
-		enable := slices.Index(cmds, "sudo systemctl enable --now backup || true")
+		enable := slices.Index(cmds, "sudo systemctl enable --now 'backup.service' || true")
 		if enable < reload {
 			t.Errorf("backup.service is not enabled after daemon-reload in %q", cmds)
 		}
@@ -230,15 +230,41 @@ func TestGenerateRestorationCommands(t *testing.T) {
 	})
 }
 
-func TestGenerateRestorationCommandsEnablesTimers(t *testing.T) {
-	t.Skip("known bug (AGENTS.md §5): Timers are enabled by their name without .timer, so systemctl enable --now cleanup starts cleanup.service and never enables the timer; remove this skip in the PR that fixes it")
+func TestGenerateRestorationCommandsEnablesOnlyEnabledUnits(t *testing.T) {
+	data := sampleData()
+	data.SystemDServices = append(data.SystemDServices,
+		domain.SystemDUnit{Name: "graphical-extra.target", UnitType: "target", IsEnabled: true})
+	cmds := GenerateRestorationCommands(data)
 
-	cmds := GenerateRestorationCommands(sampleData())
-	enablesTimer := slices.ContainsFunc(cmds, func(cmd string) bool {
-		return strings.Contains(cmd, "systemctl enable") && strings.Contains(cmd, "cleanup.timer")
-	})
-	if !enablesTimer {
-		t.Errorf("no command enables cleanup.timer in %q", cmds)
+	var enabled []string
+	for _, cmd := range cmds {
+		if strings.Contains(cmd, "systemctl enable") {
+			enabled = append(enabled, cmd)
+		}
+	}
+	slices.Sort(enabled)
+	want := []string{
+		"sudo systemctl enable --now 'backup.service' || true",
+		"sudo systemctl enable --now 'cleanup.timer' || true",
+		"sudo systemctl enable --now 'graphical-extra.target' || true",
+	}
+	if !slices.Equal(enabled, want) {
+		t.Errorf("enable commands = %q, want %q (custom.target was not enabled)", enabled, want)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	tests := map[string]string{
+		"backup.service":    "'backup.service'",
+		"":                  "''",
+		"it's":              `'it'\''s'`,
+		"a b;rm -rf /":      "'a b;rm -rf /'",
+		"$(reboot) `id` \\": "'$(reboot) `id` \\'",
+	}
+	for in, want := range tests {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
+		}
 	}
 }
 

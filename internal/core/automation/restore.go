@@ -3,6 +3,7 @@ package automation
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mdgspace/sysreplicate/internal/domain"
@@ -23,19 +24,13 @@ func GenerateRestorationCommands(data *domain.AutomationData) []string {
 				filepath.Base(timer.Path), timer.Path))
 		}
 
-		// Reload SystemD daemon
 		commands = append(commands, "sudo systemctl daemon-reload")
-		// Enable and start services
-		for _, service := range data.SystemDServices {
-			if service.UnitType == "service" {
-				commands = append(commands, fmt.Sprintf("sudo systemctl enable --now %s || true",
-					strings.TrimSuffix(service.Name, ".service")))
+		// Only units that were enabled on the old system; the full name keeps a
+		// timer from being read as its service.
+		for _, unit := range append(slices.Clone(data.SystemDServices), data.SystemDTimers...) {
+			if unit.IsEnabled {
+				commands = append(commands, fmt.Sprintf("sudo systemctl enable --now %s || true", shellQuote(unit.Name)))
 			}
-		}
-		// Enable and start timers
-		for _, timer := range data.SystemDTimers {
-			commands = append(commands, fmt.Sprintf("sudo systemctl enable --now %s || true",
-				strings.TrimSuffix(timer.Name, ".timer")))
 		}
 	}
 	if len(data.UserCronjobs) > 0 || len(data.SystemCronjobs) > 0 {
@@ -56,4 +51,10 @@ func GenerateRestorationCommands(data *domain.AutomationData) []string {
 	}
 
 	return commands
+}
+
+// shellQuote wraps s in single quotes for the install script, so the shell
+// reads it as one word and runs nothing inside it.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

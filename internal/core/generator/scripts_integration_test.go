@@ -176,7 +176,7 @@ func TestIntegrationInstallScriptAutomation(t *testing.T) {
 	}
 	data := &domain.AutomationData{
 		SystemDServices: []domain.SystemDUnit{
-			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", UnitType: "service"},
+			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", UnitType: "service", IsEnabled: true},
 		},
 		UserCronjobs: []domain.Cronjob{
 			{Path: "/var/spool/cron/crontabs/alice", Type: "user"},
@@ -193,7 +193,7 @@ func TestIntegrationInstallScriptAutomation(t *testing.T) {
 		return strings.HasPrefix(line, "cp ") && strings.HasSuffix(line, " /etc/systemd/system/backup.service")
 	})
 	reloadAt := slices.Index(logged, "systemctl daemon-reload")
-	enableAt := slices.Index(logged, "systemctl enable --now backup")
+	enableAt := slices.Index(logged, "systemctl enable --now backup.service")
 	cronAt := slices.IndexFunc(logged, func(line string) bool { return strings.HasPrefix(line, "crontab ") })
 	if copyAt < 0 || reloadAt < copyAt || enableAt < reloadAt || cronAt < enableAt {
 		t.Errorf("want copy, daemon-reload, enable, then crontab; ran %q", logged)

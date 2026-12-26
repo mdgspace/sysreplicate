@@ -57,7 +57,7 @@ func fixtureAutomation() *domain.AutomationData {
 	return &domain.AutomationData{
 		SystemDServices: []domain.SystemDUnit{{
 			Name: "backup.service", Path: "/etc/systemd/system/backup.service",
-			Content: "[Service]\nExecStart=/usr/local/bin/backup\n", UnitType: "service",
+			Content: "[Service]\nExecStart=/usr/local/bin/backup\n", UnitType: "service", IsEnabled: true,
 		}},
 		SystemDTimers: []domain.SystemDUnit{},
 		UserCronjobs: []domain.Cronjob{{
@@ -303,7 +303,7 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 			"sudo flatpak install --noninteractive flathub\torg.mozilla.firefox || true",
 			"sudo snap install firefox || true",
 			"sudo systemctl daemon-reload",
-			"sudo systemctl enable --now backup || true",
+			"sudo systemctl enable --now 'backup.service' || true",
 		} {
 			if !slices.Contains(lines, want) {
 				t.Errorf("install script has no line %q:\n%s", want, strings.Join(lines, "\n"))
