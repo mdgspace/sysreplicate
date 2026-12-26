@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,7 +117,16 @@ func linkTarget(path string) (string, error) {
 	return filepath.Clean(target), nil
 }
 
+// readFileContent reads a regular file. Anything else is an error, so a named
+// pipe can't block the backup.
 func (am *AutomationManager) readFileContent(filePath string) (string, error) {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", filePath)
+	}
 	content, err := os.ReadFile(filePath)
 	if err != nil {
 		return "", err

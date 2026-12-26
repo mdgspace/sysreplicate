@@ -10,7 +10,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mdgspace/sysreplicate/internal/domain"
 	"github.com/mdgspace/sysreplicate/internal/testutil"
@@ -597,6 +599,39 @@ func TestDetectCronjobs(t *testing.T) {
 	}
 	if !slices.Equal(system, wantSystem) {
 		t.Errorf("system cronjobs = %+v, want %+v", system, wantSystem)
+	}
+}
+
+func TestDetectSkipsNamedPipes(t *testing.T) {
+	fakeTree(t)
+	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.service"), serviceUnit, 0o644)
+	testutil.WriteFile(t, filepath.Join(cronDDir, "backup"), "0 3 * * * root /usr/local/bin/backup\n", 0o644)
+	for _, pipe := range []string{filepath.Join(systemdDir, "pipe.service"), filepath.Join(cronDDir, "pipe")} {
+		if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Reading a pipe blocks forever, so a regression must fail here, not hang the run.
+	done := make(chan *domain.AutomationData, 1)
+	go func() {
+		data, err := (&AutomationManager{}).DetectAutomation()
+		if err != nil {
+			t.Errorf("DetectAutomation: %v", err)
+		}
+		done <- data
+	}()
+	var data *domain.AutomationData
+	select {
+	case data = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("DetectAutomation blocked reading a named pipe")
+	}
+	if got := unitNames(data.SystemDServices); !slices.Equal(got, []string{"backup.service"}) {
+		t.Errorf("services = %q, want only backup.service", got)
+	}
+	if len(data.SystemCronjobs) != 1 || data.SystemCronjobs[0].Path != filepath.Join(cronDDir, "backup") {
+		t.Errorf("system cronjobs = %+v, want only cron.d/backup", data.SystemCronjobs)
 	}
 }
 
