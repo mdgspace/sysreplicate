@@ -163,7 +163,7 @@ func TestValidateAutomationData(t *testing.T) {
 func sampleData() *domain.AutomationData {
 	return &domain.AutomationData{
 		SystemDServices: []domain.SystemDUnit{
-			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", Content: serviceUnit, UnitType: "service", IsEnabled: true},
+			{Name: "backup.service", Path: "/etc/systemd/system/backup.service", Content: serviceUnit, UnitType: "service", IsEnabled: true, Mode: 0o600},
 			{Name: "custom.target", Path: "/etc/systemd/system/custom.target", Content: targetUnit, UnitType: "target"},
 		},
 		SystemDTimers: []domain.SystemDUnit{
@@ -174,7 +174,7 @@ func sampleData() *domain.AutomationData {
 		},
 		SystemCronjobs: []domain.Cronjob{
 			{Path: "/etc/crontab", Content: "30 2 * * * root /usr/local/bin/backup-photos\n", Type: "system"},
-			{Path: "/etc/cron.d/backup", Content: "0 3 * * * root /usr/local/bin/backup\n", Type: "cron_d"},
+			{Path: "/etc/cron.d/backup", Content: "0 3 * * * root /usr/local/bin/backup\n", Type: "cron_d", Mode: 0o666},
 		},
 	}
 }
@@ -190,7 +190,7 @@ func TestGenerateRestorationCommands(t *testing.T) {
 		want := []string{
 			`automation_dir="$(dirname "$0")/automation"`,
 			"echo 'Restoring SystemD units...'",
-			`sudo install -D -m 0644 "$automation_dir"/'systemd/backup.service' '/etc/systemd/system/backup.service' || true`,
+			`sudo install -D -m 0600 "$automation_dir"/'systemd/backup.service' '/etc/systemd/system/backup.service' || true`,
 			`sudo install -D -m 0644 "$automation_dir"/'systemd/custom.target' '/etc/systemd/system/custom.target' || true`,
 			`sudo install -D -m 0644 "$automation_dir"/'systemd/cleanup.timer' '/etc/systemd/system/cleanup.timer' || true`,
 			"sudo systemctl daemon-reload || true",
@@ -340,6 +340,24 @@ func TestGenerateRestorationCommandsEnablesOnlyEnabledUnits(t *testing.T) {
 	}
 }
 
+func TestRestoreMode(t *testing.T) {
+	tests := map[uint32]uint32{
+		0:     0o644, // not recorded: an archive from before modes were kept
+		0o644: 0o644,
+		0o600: 0o600,
+		0o640: 0o640,
+		0o755: 0o644,
+		0o666: 0o644,
+		0o777: 0o644,
+		0o400: 0o400,
+	}
+	for in, want := range tests {
+		if got := restoreMode(in); got != want {
+			t.Errorf("restoreMode(%04o) = %04o, want %04o", in, got, want)
+		}
+	}
+}
+
 func TestShellQuote(t *testing.T) {
 	tests := map[string]string{
 		"backup.service":    "'backup.service'",
@@ -383,8 +401,12 @@ func TestBackupAutomation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if hdr.Mode != 0o644 {
-			t.Errorf("%s has mode %o, want 644", hdr.Name, hdr.Mode)
+		wantMode := int64(0o644)
+		if hdr.Name == "automation/systemd/backup.service" {
+			wantMode = 0o600
+		}
+		if hdr.Mode != wantMode {
+			t.Errorf("%s has mode %o, want %o", hdr.Name, hdr.Mode, wantMode)
 		}
 		got[hdr.Name] = string(body)
 	}
@@ -412,7 +434,7 @@ func TestBackupAutomation(t *testing.T) {
 // package-managed links a real system has.
 func writeUnitTree(t *testing.T) {
 	t.Helper()
-	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.service"), serviceUnit, 0o644)
+	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.service"), serviceUnit, 0o600)
 	testutil.WriteFile(t, filepath.Join(systemdDir, "backup.timer"), timerUnit, 0o644)
 	testutil.WriteFile(t, filepath.Join(systemdDir, "custom.target"), targetUnit, 0o644)
 	// Ignored: not a .service, .timer or .target, or no extension at all.
@@ -443,9 +465,9 @@ func TestDetectSystemDUnits(t *testing.T) {
 	}
 
 	wantUnits := map[string]domain.SystemDUnit{
-		"backup.service": {Name: "backup.service", Path: filepath.Join(systemdDir, "backup.service"), Content: serviceUnit, UnitType: "service"},
-		"custom.target":  {Name: "custom.target", Path: filepath.Join(systemdDir, "custom.target"), Content: targetUnit, UnitType: "target"},
-		"backup.timer":   {Name: "backup.timer", Path: filepath.Join(systemdDir, "backup.timer"), Content: timerUnit, UnitType: "timer"},
+		"backup.service": {Name: "backup.service", Path: filepath.Join(systemdDir, "backup.service"), Content: serviceUnit, UnitType: "service", Mode: 0o600},
+		"custom.target":  {Name: "custom.target", Path: filepath.Join(systemdDir, "custom.target"), Content: targetUnit, UnitType: "target", Mode: 0o644},
+		"backup.timer":   {Name: "backup.timer", Path: filepath.Join(systemdDir, "backup.timer"), Content: timerUnit, UnitType: "timer", Mode: 0o644},
 	}
 	for _, unit := range append(services, timers...) {
 		if want := wantUnits[unit.Name]; unit != want {
@@ -577,7 +599,7 @@ func TestDetectCronjobs(t *testing.T) {
 	systemCron := "SHELL=/bin/sh\n30 2 * * * root /usr/local/bin/backup-photos\n"
 	testutil.WriteFile(t, systemCrontab, systemCron, 0o644)
 	cronD := "0 3 * * * root /usr/local/bin/backup\n"
-	testutil.WriteFile(t, filepath.Join(cronDDir, "backup"), cronD, 0o644)
+	testutil.WriteFile(t, filepath.Join(cronDDir, "backup"), cronD, 0o640)
 	// Skipped: only comments and blank lines, and a folder.
 	testutil.WriteFile(t, filepath.Join(cronDDir, "placeholder"), "# nothing here\n\n   \n", 0o644)
 	testutil.WriteFile(t, filepath.Join(cronDDir, "nested", "job"), cronD, 0o644)
@@ -594,8 +616,8 @@ func TestDetectCronjobs(t *testing.T) {
 		t.Errorf("user cronjobs = %+v, want %+v", user, wantUser)
 	}
 	wantSystem := []domain.Cronjob{
-		{Path: systemCrontab, Content: systemCron, Type: "system"},
-		{Path: filepath.Join(cronDDir, "backup"), Content: cronD, Type: "cron_d"},
+		{Path: systemCrontab, Content: systemCron, Type: "system", Mode: 0o644},
+		{Path: filepath.Join(cronDDir, "backup"), Content: cronD, Type: "cron_d", Mode: 0o640},
 	}
 	if !slices.Equal(system, wantSystem) {
 		t.Errorf("system cronjobs = %+v, want %+v", system, wantSystem)
@@ -704,8 +726,8 @@ func TestDetectCronjobsTypesByFolder(t *testing.T) {
 		t.Fatalf("detectCronjobs: %v", err)
 	}
 	want := []domain.Cronjob{
-		{Path: systemCrontab, Content: job, Type: "system"},
-		{Path: filepath.Join(cronDDir, "backup"), Content: job, Type: "cron_d"},
+		{Path: systemCrontab, Content: job, Type: "system", Mode: 0o644},
+		{Path: filepath.Join(cronDDir, "backup"), Content: job, Type: "cron_d", Mode: 0o644},
 	}
 	if !slices.Equal(system, want) {
 		t.Errorf("system cronjobs = %+v, want %+v", system, want)

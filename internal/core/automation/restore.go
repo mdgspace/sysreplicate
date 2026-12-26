@@ -28,7 +28,7 @@ func GenerateRestorationCommands(data *domain.AutomationData) []string {
 		commands = append(commands, "echo 'Restoring SystemD units...'")
 		for _, unit := range units {
 			dest := domain.SystemdDirPath + "/" + unit.Name
-			commands = append(commands, installCommand(unitFile(unit), dest))
+			commands = append(commands, installCommand(unitFile(unit), dest, unit.Mode))
 		}
 		commands = append(commands, "sudo systemctl daemon-reload || true")
 		// Only units that were enabled on the old system; the full name keeps a
@@ -49,7 +49,7 @@ func GenerateRestorationCommands(data *domain.AutomationData) []string {
 					"if [ \"$(id -u)\" -ne 0 ]; then crontab %s || true; else echo 'Skipped your crontab: run this script as yourself, not with sudo, to restore it.'; fi",
 					sourcePath(cronFile(cronjob))))
 			} else {
-				commands = append(commands, installCommand(cronFile(cronjob), cronDest(cronjob)))
+				commands = append(commands, installCommand(cronFile(cronjob), cronDest(cronjob), cronjob.Mode))
 			}
 		}
 		commands = append(commands, "echo 'Cron jobs run only if a cron service is installed and enabled (cronie on Arch and Fedora, cron on Debian and Ubuntu).'")
@@ -145,8 +145,18 @@ func isPlainName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
 }
 
-func installCommand(file, dest string) string {
-	return fmt.Sprintf("sudo install -D -m 0644 %s %s || true", sourcePath(file), shellQuote(dest))
+func installCommand(file, dest string, mode uint32) string {
+	return fmt.Sprintf("sudo install -D -m %04o %s %s || true", restoreMode(mode), sourcePath(file), shellQuote(dest))
+}
+
+// restoreMode keeps a file's recorded read and owner-write bits, so a unit
+// holding a secret stays private, but never group or other write, which would
+// let other users change what root runs. Unrecorded modes get 0644.
+func restoreMode(mode uint32) uint32 {
+	if mode == 0 {
+		return 0o644
+	}
+	return mode & 0o644
 }
 
 func sourcePath(file string) string {

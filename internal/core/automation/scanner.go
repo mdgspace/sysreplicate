@@ -51,7 +51,7 @@ func (am *AutomationManager) detectSystemDUnits() ([]SystemDUnit, []SystemDUnit,
 			continue
 		}
 
-		content, err := am.readFileContent(path)
+		content, mode, err := am.readFileContent(path)
 		if err != nil {
 			Log.Warn("Could not read SystemD unit %s: %v", path, err)
 			continue
@@ -66,6 +66,7 @@ func (am *AutomationManager) detectSystemDUnits() ([]SystemDUnit, []SystemDUnit,
 			Content:   content,
 			UnitType:  ext[1:],
 			IsEnabled: enabled[unitName],
+			Mode:      mode,
 		}
 		if ext == ".timer" {
 			timers = append(timers, unit)
@@ -144,7 +145,7 @@ func (am *AutomationManager) detectCronjobs() ([]domain.Cronjob, []domain.Cronjo
 	}
 
 	for _, cronPath := range systemCronPaths {
-		if content, err := am.readFileContent(cronPath); err == nil && hasEntries(content) {
+		if content, mode, err := am.readFileContent(cronPath); err == nil && hasEntries(content) {
 			cronType := "system"
 			if strings.HasPrefix(cronPath, cronDDir+"/") {
 				cronType = "cron_d"
@@ -154,6 +155,7 @@ func (am *AutomationManager) detectCronjobs() ([]domain.Cronjob, []domain.Cronjo
 				Path:    cronPath,
 				Content: content,
 				Type:    cronType,
+				Mode:    mode,
 			})
 		}
 	}

@@ -198,7 +198,7 @@ func TestIntegrationInstallScriptAutomation(t *testing.T) {
 	}
 	data := &domain.AutomationData{
 		SystemDServices: []domain.SystemDUnit{
-			{Name: "backup.service", Content: "[Service]\n", UnitType: "service", IsEnabled: true},
+			{Name: "backup.service", Content: "[Service]\n", UnitType: "service", IsEnabled: true, Mode: 0o600},
 			{Name: "manual.service", Content: "[Unit]\n", UnitType: "service"},
 		},
 		UserCronjobs: []domain.Cronjob{
@@ -224,7 +224,7 @@ func TestIntegrationInstallScriptAutomation(t *testing.T) {
 		}
 	}
 	want := []string{
-		"install 0644 /etc/systemd/system/backup.service [Service]",
+		"install 0600 /etc/systemd/system/backup.service [Service]",
 		"install 0644 /etc/systemd/system/manual.service [Unit]",
 		"systemctl daemon-reload",
 		"systemctl enable --now backup.service",

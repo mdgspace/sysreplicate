@@ -11,12 +11,12 @@ func (am *AutomationManager) BackupAutomation(data *domain.AutomationData, tarWr
 	Log.Info("Adding automation files to backup...")
 
 	for _, unit := range allUnits(data) {
-		if err := am.addFileToTarball(unitFile(unit), unit.Content, tarWriter); err != nil {
+		if err := am.addFileToTarball(unitFile(unit), unit.Content, unit.Mode, tarWriter); err != nil {
 			Log.Warn("Failed to add SystemD unit %s: %v", unit.Name, err)
 		}
 	}
 	for _, cronjob := range allCronjobs(data) {
-		if err := am.addFileToTarball(cronFile(cronjob), cronjob.Content, tarWriter); err != nil {
+		if err := am.addFileToTarball(cronFile(cronjob), cronjob.Content, cronjob.Mode, tarWriter); err != nil {
 			Log.Warn("Failed to add cron file %s: %v", cronFile(cronjob), err)
 		}
 	}
@@ -24,11 +24,11 @@ func (am *AutomationManager) BackupAutomation(data *domain.AutomationData, tarWr
 	return nil
 }
 
-func (am *AutomationManager) addFileToTarball(file, content string, tarWriter *tar.Writer) error {
+func (am *AutomationManager) addFileToTarball(file, content string, mode uint32, tarWriter *tar.Writer) error {
 	tarballPath := RestoreDir + "/" + file
 	header := &tar.Header{
 		Name: tarballPath,
-		Mode: 0644,
+		Mode: int64(restoreMode(mode)),
 		Size: int64(len(content)),
 	}
 	if err := tarWriter.WriteHeader(header); err != nil {

@@ -117,19 +117,19 @@ func linkTarget(path string) (string, error) {
 	return filepath.Clean(target), nil
 }
 
-// readFileContent reads a regular file. Anything else is an error, so a named
-// pipe can't block the backup.
-func (am *AutomationManager) readFileContent(filePath string) (string, error) {
+// readFileContent reads a regular file and returns its permission bits too.
+// Anything else is an error, so a named pipe can't block the backup.
+func (am *AutomationManager) readFileContent(filePath string) (string, uint32, error) {
 	info, err := os.Stat(filePath)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", filePath)
+		return "", 0, fmt.Errorf("%s is not a regular file", filePath)
 	}
 	content, err := os.ReadFile(filePath)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return string(content), nil
+	return string(content), uint32(info.Mode().Perm()), nil
 }
