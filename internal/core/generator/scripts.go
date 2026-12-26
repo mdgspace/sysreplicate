@@ -52,8 +52,11 @@ func GenerateInstallScript(baseDistro string, packages map[string][]string, auto
 	case "gentoo":
 		officialInstallCmd = domain.GentooInstallCmd
 	default:
-		_, err = fmt.Fprintln(f, "echo 'Unsupported distro for script generation.'")
-		return err
+		// Automation doesn't depend on the package manager, so it is still restored.
+		if _, err = fmt.Fprintln(f, "echo 'Unsupported distro: skipping package installation.'"); err != nil {
+			return err
+		}
+		packages = nil
 	}
 
 	for repo, pkgs := range packages {

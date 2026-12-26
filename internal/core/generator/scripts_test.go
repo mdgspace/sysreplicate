@@ -81,18 +81,25 @@ func TestGenerateInstallScriptFamilies(t *testing.T) {
 }
 
 func TestGenerateInstallScriptUnknownFamily(t *testing.T) {
-	lines := generate(t, "unknown", map[string][]string{
+	packages := map[string][]string{
 		"official_packages": {"curl"},
 		"flatpak_packages":  {"flathub\torg.mozilla.firefox"},
-	}, nil)
-	want := []string{
+	}
+	header := []string{
 		"#!/bin/bash",
 		"set -e",
 		"echo 'Starting package installation...'",
-		"echo 'Unsupported distro for script generation.'",
+		"echo 'Unsupported distro: skipping package installation.'",
 	}
-	if !slices.Equal(lines, want) {
-		t.Errorf("script = %q, want %q", lines, want)
+	if lines := generate(t, "unknown", packages, nil); !slices.Equal(lines, header) {
+		t.Errorf("script = %q, want %q", lines, header)
+	}
+
+	data := &domain.AutomationData{UserCronjobs: []domain.Cronjob{{Content: "0 * * * * echo hi\n", Type: "user"}}}
+	want := append(header, "", "echo 'Restoring automation files...'")
+	want = append(want, automation.GenerateRestorationCommands(data)...)
+	if lines := generate(t, "unknown", packages, data); !slices.Equal(lines, want) {
+		t.Errorf("script with automation = %q, want %q", lines, want)
 	}
 }
 
