@@ -31,7 +31,6 @@ func generate(t *testing.T, base string, packages map[string][]string, data *dom
 }
 
 // assertBlock checks that header appears once and is followed directly by body.
-// Sections come from a map, so only their contents are fixed, not their order.
 func assertBlock(t *testing.T, lines []string, header string, body []string) {
 	t.Helper()
 	i := slices.Index(lines, header)
@@ -134,6 +133,33 @@ func TestGenerateInstallScriptAllSources(t *testing.T) {
 	})
 	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "ignored") }) {
 		t.Error("packages from an unknown source were written to the script")
+	}
+}
+
+func TestGenerateInstallScriptSectionOrder(t *testing.T) {
+	packages := map[string][]string{
+		"snap_packages":     {"spotify"},
+		"flatpak_packages":  {"flathub\torg.mozilla.firefox"},
+		"yay_packages":      {"visual-studio-code-bin"},
+		"official_packages": {"vim"},
+	}
+	banners := []string{
+		"echo 'Installing packages with sudo pacman -S --noconfirm...'",
+		"echo 'Installing AUR packages with yay...'",
+		"echo 'Installing Flatpak packages...'",
+		"echo 'Installing Snap packages...'",
+	}
+	// Map order changes between runs, so a few runs would catch a section that follows it.
+	for range 5 {
+		lines := generate(t, "arch", packages, nil)
+		last := -1
+		for _, banner := range banners {
+			i := slices.Index(lines, banner)
+			if i <= last {
+				t.Fatalf("%q is out of order (want official, AUR, Flatpak, Snap):\n%s", banner, strings.Join(lines, "\n"))
+			}
+			last = i
+		}
 	}
 }
 

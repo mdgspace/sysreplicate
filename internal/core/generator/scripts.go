@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
 	"github.com/mdgspace/sysreplicate/internal/domain"
@@ -28,140 +29,119 @@ func GenerateInstallScript(baseDistro string, packages map[string][]string, auto
 		}
 	}()
 
-	_, err = fmt.Fprintln(f, "#!/bin/bash\nset -e\necho 'Starting package installation...'")
-	if err != nil {
-		return err
-	}
-
-	var officialInstallCmd string
-	switch baseDistro {
-	case "debian":
-		officialInstallCmd = domain.DebianInstallCmd
-	case "arch":
-		officialInstallCmd = domain.ArchInstallCmd
-	case "rhel", "fedora":
-		officialInstallCmd = domain.RhelInstallCmd
-	case "void":
-		officialInstallCmd = domain.VoidInstallCmd
-	case "opensuse":
-		officialInstallCmd = domain.OpenSUSEInstallCmd
-	case "alpine":
-		officialInstallCmd = domain.AlpineInstallCmd
-	case "nixos":
-		officialInstallCmd = domain.NixOSInstallCmd
-	case "gentoo":
-		officialInstallCmd = domain.GentooInstallCmd
-	default:
-		// Automation doesn't depend on the package manager, so it is still restored.
-		if _, err = fmt.Fprintln(f, "echo 'Unsupported distro: skipping package installation.'"); err != nil {
-			return err
-		}
-		packages = nil
-	}
-
-	for repo, pkgs := range packages {
-		switch repo {
-		case "official_packages":
-			_, err = fmt.Fprintf(f, "echo 'Installing packages with %s...'\n", officialInstallCmd)
-			if err != nil {
-				return err
-			}
-			for _, pkg := range pkgs {
-				if pkg == "" {
-					continue
-				}
-				if baseDistro == "nixos" {
-					_, err = fmt.Fprintf(f, "%s nixpkgs.%s || true\n", officialInstallCmd, pkg)
-				} else {
-					_, err = fmt.Fprintf(f, "%s %s || true\n", officialInstallCmd, pkg)
-				}
-				if err != nil {
-					return err
-				}
-			}
-		case "yay_packages":
-			_, err = fmt.Fprintln(f, "if ! command -v yay >/dev/null; then\n  echo 'yay not found, installing yay...'\n  sudo pacman -S --noconfirm yay\nfi")
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(f, "echo 'Installing AUR packages with yay...'")
-			if err != nil {
-				return err
-			}
-			for _, pkg := range pkgs {
-				if pkg == "" {
-					continue
-				}
-				_, err = fmt.Fprintf(f, "yay -S --noconfirm %s || true\n", pkg)
-				if err != nil {
-					return err
-				}
-			}
-
-		case "flatpak_packages":
-			_, err = fmt.Fprintf(f, "if ! command -v flatpak >/dev/null; then\n  echo 'flatpak not found, installing flatpak...'\n  %s flatpak\nfi\n", officialInstallCmd)
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(f, "echo 'Installing Flatpak packages...'")
-			if err != nil {
-				return err
-			}
-			for _, pkg := range pkgs {
-				if pkg == "" {
-					continue
-				}
-				_, err = fmt.Fprintf(f, "sudo flatpak install --noninteractive %s || true\n", pkg)
-				if err != nil {
-					return err
-				}
-			}
-
-		case "snap_packages":
-			_, err = fmt.Fprintf(f, "if ! command -v snap >/dev/null; then\n  echo 'snap not found, installing snapd...'\n  %s snapd\nsudo systemctl enable --now snapd.socket\nfi\n", officialInstallCmd)
-			// this limits it to systemctl, but need to replace this in future to support non systemd systems
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(f, "echo 'Installing Snap packages...'")
-			if err != nil {
-				return err
-			}
-			for _, pkg := range pkgs {
-				if pkg == "" {
-					continue
-				}
-				_, err = fmt.Fprintf(f, "sudo snap install %s || true\n", pkg)
-				if err != nil {
-					return err
-				}
-			}
-
-		}
-	}
+	var script strings.Builder
+	script.WriteString("#!/bin/bash\nset -e\necho 'Starting package installation...'\n")
+	writePackages(&script, baseDistro, packages)
 
 	if automationData != nil {
-		automationCommands := automation.GenerateRestorationCommands(automationData)
-
-		if len(automationCommands) > 0 {
+		commands := automation.GenerateRestorationCommands(automationData)
+		if len(commands) > 0 {
 			automationDir := filepath.Join(filepath.Dir(scriptPath), automation.RestoreDir)
 			if err = automation.WriteRestoreFiles(automationData, automationDir); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(f, "\necho 'Restoring automation files...'")
-			if err != nil {
-				return err
-			}
-
-			for _, cmd := range automationCommands {
-				_, err = fmt.Fprintf(f, "%s\n", cmd)
-				if err != nil {
-					return err
-				}
+			script.WriteString("\necho 'Restoring automation files...'\n")
+			for _, command := range commands {
+				script.WriteString(command + "\n")
 			}
 		}
 	}
 
-	return nil
+	_, err = f.WriteString(script.String())
+	return err
+}
 
+// writePackages writes official packages first, since AUR packages may depend
+// on them, then AUR, Flatpak and Snap packages.
+func writePackages(script *strings.Builder, baseDistro string, packages map[string][]string) {
+	installCmd := officialInstallCmd(baseDistro)
+	if installCmd == "" {
+		// Automation doesn't depend on the package manager, so it is still restored.
+		script.WriteString("echo 'Unsupported distro: skipping package installation.'\n")
+		return
+	}
+	if pkgs, ok := packages["official_packages"]; ok {
+		writeOfficial(script, baseDistro, installCmd, pkgs)
+	}
+	if pkgs, ok := packages["yay_packages"]; ok {
+		writeAUR(script, pkgs)
+	}
+	if pkgs, ok := packages["flatpak_packages"]; ok {
+		writeFlatpak(script, installCmd, pkgs)
+	}
+	if pkgs, ok := packages["snap_packages"]; ok {
+		writeSnap(script, installCmd, pkgs)
+	}
+}
+
+// officialInstallCmd returns the family's install command, or "" for an unknown family.
+func officialInstallCmd(baseDistro string) string {
+	switch baseDistro {
+	case "debian":
+		return domain.DebianInstallCmd
+	case "arch":
+		return domain.ArchInstallCmd
+	case "rhel", "fedora":
+		return domain.RhelInstallCmd
+	case "void":
+		return domain.VoidInstallCmd
+	case "opensuse":
+		return domain.OpenSUSEInstallCmd
+	case "alpine":
+		return domain.AlpineInstallCmd
+	case "nixos":
+		return domain.NixOSInstallCmd
+	case "gentoo":
+		return domain.GentooInstallCmd
+	default:
+		return ""
+	}
+}
+
+func writeOfficial(script *strings.Builder, baseDistro, installCmd string, pkgs []string) {
+	fmt.Fprintf(script, "echo 'Installing packages with %s...'\n", installCmd)
+	for _, pkg := range pkgs {
+		if pkg == "" {
+			continue
+		}
+		if baseDistro == "nixos" {
+			fmt.Fprintf(script, "%s nixpkgs.%s || true\n", installCmd, pkg)
+		} else {
+			fmt.Fprintf(script, "%s %s || true\n", installCmd, pkg)
+		}
+	}
+}
+
+func writeAUR(script *strings.Builder, pkgs []string) {
+	script.WriteString("if ! command -v yay >/dev/null; then\n  echo 'yay not found, installing yay...'\n  sudo pacman -S --noconfirm yay\nfi\n")
+	script.WriteString("echo 'Installing AUR packages with yay...'\n")
+	for _, pkg := range pkgs {
+		if pkg == "" {
+			continue
+		}
+		fmt.Fprintf(script, "yay -S --noconfirm %s || true\n", pkg)
+	}
+}
+
+func writeFlatpak(script *strings.Builder, installCmd string, pkgs []string) {
+	fmt.Fprintf(script, "if ! command -v flatpak >/dev/null; then\n  echo 'flatpak not found, installing flatpak...'\n  %s flatpak\nfi\n", installCmd)
+	script.WriteString("echo 'Installing Flatpak packages...'\n")
+	for _, pkg := range pkgs {
+		if pkg == "" {
+			continue
+		}
+		fmt.Fprintf(script, "sudo flatpak install --noninteractive %s || true\n", pkg)
+	}
+}
+
+// writeSnap enables snapd.socket after installing snapd, which assumes systemd.
+func writeSnap(script *strings.Builder, installCmd string, pkgs []string) {
+	fmt.Fprintf(script, "if ! command -v snap >/dev/null; then\n  echo 'snap not found, installing snapd...'\n  %s snapd\nsudo systemctl enable --now snapd.socket\nfi\n", installCmd)
+	script.WriteString("echo 'Installing Snap packages...'\n")
+	for _, pkg := range pkgs {
+		if pkg == "" {
+			continue
+		}
+		fmt.Fprintf(script, "sudo snap install %s || true\n", pkg)
+	}
 }
