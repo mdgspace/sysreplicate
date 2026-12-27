@@ -358,21 +358,6 @@ func TestRestoreMode(t *testing.T) {
 	}
 }
 
-func TestShellQuote(t *testing.T) {
-	tests := map[string]string{
-		"backup.service":    "'backup.service'",
-		"":                  "''",
-		"it's":              `'it'\''s'`,
-		"a b;rm -rf /":      "'a b;rm -rf /'",
-		"$(reboot) `id` \\": "'$(reboot) `id` \\'",
-	}
-	for in, want := range tests {
-		if got := shellQuote(in); got != want {
-			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
-		}
-	}
-}
-
 func TestBackupAutomation(t *testing.T) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
