@@ -14,13 +14,14 @@ const (
 	UnifiedTarballBasePath   = "dist/unified-backup-%s.tar.gz"
 
 	DebianInstallCmd   = "sudo apt-get install -y"
-	ArchInstallCmd     = "sudo pacman -S --noconfirm"
+	ArchInstallCmd     = "sudo pacman -S --needed --noconfirm"
 	RhelInstallCmd     = "sudo dnf install -y"
 	VoidInstallCmd     = "sudo xbps-install -y"
 	OpenSUSEInstallCmd = "sudo zypper install -y"
 	AlpineInstallCmd   = "sudo apk add"
 	NixOSInstallCmd    = "nix-env -iA"
 	GentooInstallCmd   = "sudo emerge -q"
+	AURInstallCmd      = "yay -S --needed --noconfirm"
 
 	DebianFetchCmd = `dpkg-query -W -f='${Package}\n' | sort > /tmp/all.txt
 apt-mark showmanual | sort > /tmp/manual.txt

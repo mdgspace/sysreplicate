@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mdgspace/sysreplicate/internal/domain"
+	"github.com/mdgspace/sysreplicate/internal/util"
 )
 
 // RestoreDir is the folder, beside the install script, that holds the files
@@ -35,7 +36,7 @@ func GenerateRestorationCommands(data *domain.AutomationData) []string {
 		// timer from being read as its service.
 		for _, unit := range units {
 			if unit.IsEnabled {
-				commands = append(commands, fmt.Sprintf("sudo systemctl enable --now %s || true", shellQuote(unit.Name)))
+				commands = append(commands, fmt.Sprintf("sudo systemctl enable --now %s || true", util.ShellQuote(unit.Name)))
 			}
 		}
 	}
@@ -146,7 +147,7 @@ func isPlainName(name string) bool {
 }
 
 func installCommand(file, dest string, mode uint32) string {
-	return fmt.Sprintf("sudo install -D -m %04o %s %s || true", restoreMode(mode), sourcePath(file), shellQuote(dest))
+	return fmt.Sprintf("sudo install -D -m %04o %s %s || true", restoreMode(mode), sourcePath(file), util.ShellQuote(dest))
 }
 
 // restoreMode keeps a file's recorded read and owner-write bits, so a unit
@@ -160,11 +161,5 @@ func restoreMode(mode uint32) uint32 {
 }
 
 func sourcePath(file string) string {
-	return `"$automation_dir"/` + shellQuote(file)
-}
-
-// shellQuote wraps s in single quotes for the install script, so the shell
-// reads it as one word and runs nothing inside it.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return `"$automation_dir"/` + util.ShellQuote(file)
 }

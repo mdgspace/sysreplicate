@@ -297,11 +297,11 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 		lines := strings.Split(testutil.ReadFile(t, domain.RestoreScriptPath), "\n")
 		for _, want := range []string{
 			"#!/bin/bash",
-			"sudo pacman -S --noconfirm base || true",
-			"sudo pacman -S --noconfirm vim || true",
-			"yay -S --noconfirm visual-studio-code-bin || true",
-			"sudo flatpak install --noninteractive flathub\torg.mozilla.firefox || true",
-			"sudo snap install firefox || true",
+			"set -- 'base' 'vim'",
+			`if ! sudo pacman -S --needed --noconfirm "$@"; then`,
+			"    yay -S --needed --noconfirm 'visual-studio-code-bin' || add_failed 'visual-studio-code-bin'",
+			"  sudo flatpak install --noninteractive 'flathub' 'org.mozilla.firefox' || add_failed 'org.mozilla.firefox'",
+			"  sudo snap install 'firefox' || add_failed 'firefox'",
 			`sudo install -D -m 0644 "$automation_dir"/'systemd/backup.service' '/etc/systemd/system/backup.service' || true`,
 			"sudo systemctl daemon-reload || true",
 			"sudo systemctl enable --now 'backup.service' || true",

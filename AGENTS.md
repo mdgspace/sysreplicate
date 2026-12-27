@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-26, commit `9d2322a` on `main`.
+> **Last verified against the code:** 2026-12-27, commit `191f622` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -83,7 +83,8 @@ flowchart TD
   backup --> automation[internal/core/automation]
   backup --> platform
   generator --> automation
-  automation --> util[internal/util]
+  generator --> util[internal/util]
+  automation --> util
   backup --> domain[internal/domain]
   generator --> domain
   automation --> domain
@@ -98,10 +99,10 @@ flowchart TD
 | Rendering | `internal/tui` | Bubble Tea menu and Lip Gloss styles | No imports from other internal packages |
 | Core | `internal/core/backup` | Unified backup, restore, encryption, key and dotfile scanning | May use generator, automation, platform, domain |
 | Core | `internal/core/automation` | Detect, pack and restore systemd units and cron: the restore commands and the files they copy | May use domain, util |
-| Core | `internal/core/generator` | Install scripts, keys-only and dotfiles-only tarballs, package JSON | May use automation, domain |
+| Core | `internal/core/generator` | Install scripts, keys-only and dotfiles-only tarballs, package JSON | May use automation, domain, util |
 | Host access | `internal/platform` | Distro detection and package listing (runs host commands) | May use domain only |
 | Types | `internal/domain` | Structs, paths, shell command strings, scan lists | No I/O, no imports from other internal packages |
-| Helpers | `internal/util` | Levelled logger | No imports from other internal packages |
+| Helpers | `internal/util` | Levelled logger, shell quoting for generated scripts | No imports from other internal packages |
 | Test helpers | `internal/testutil` | Fake home, fake PATH, file and tarball helpers for tests | Imported only by `_test.go` files |
 
 Keep imports pointing downward as in the diagram. Never import `ui` or `tui` from core code.
@@ -130,15 +131,16 @@ The table describes the intended layering. Two places in today's code break it; 
 | | `scanner.go` | `detectSystemDUnits` (top of `/etc/systemd/system` only; `.service`, `.timer` and `.target`), `enabledUnits` (names linked from `*.wants`, `*.requires` and `*.upholds`, and units with an alias), `isSnapUnit` (units snapd wrote are skipped), `detectCronjobs` (`crontab -l` through `readUserCrontab`, `/etc/crontab`, `/etc/cron.d`) |
 | | `backup.go` | `BackupAutomation` (writes unit and cron files into the tarball), `ValidateAutomationData` |
 | | `restore.go` | `GenerateRestorationCommands` (quoted, guarded `install`, `systemctl` and `crontab` lines; enables only units that were enabled; skips the user crontab when run as root), `restoreMode` (recorded mode without group or other write), `WriteRestoreFiles` (the files those lines copy, into `automation/` beside the script), `unitFile` and `cronFile` (one layout for the archive and that folder) |
-| `internal/core/generator` | `scripts.go` | `GenerateInstallScript(baseDistro, packages, automation, path)`: also writes the automation files beside the script; for an unknown family it skips packages but still restores automation |
+| `internal/core/generator` | `scripts.go` | `GenerateInstallScript(baseDistro, packages, automation, path)`: official, AUR, Flatpak and Snap sections in that order, each installed in one batch with a one-at-a-time retry (`writeInstall`); sets up yay (repos, then the AUR), Flatpak or snapd when missing, or skips that source (`writeManagerSection`); leaves out names that start with `-`; lists the packages that failed and exits 1; also writes the automation files beside the script; for an unknown family it skips packages but still restores automation. See [`docs/context/install-script.md`](docs/context/install-script.md) |
 | | `archive.go` | `WriteTarGz` (writes a 0600 .tar.gz and deletes it if any step, closing included, fails), `AddFileToTar` (reads the whole file, so a file that changes during the backup can't break the archive), `CreateBackupTarball` (keys-only), `CreateDotfilesBackupTarball` |
 | | `metadata.go` | `GenerateMetadata` (package JSON for menu option 3) |
 | `internal/platform` | `distro.go` | `knownDistros` map, `DetectDistro() (distro, baseDistro)`, `IsImmutableDistro()` |
-| | `packages.go` | `FetchPackages(baseDistro)` runs the fetch command for the family, plus Flatpak and Snap |
-| `internal/domain` | `constants.go` | Output paths (except the keys-only tarball path, hard-coded in `key.go`), install and fetch command strings per family, `DotfilePaths`, key locations, package-managed systemd dirs (including the Nix store) |
+| | `packages.go` | `FetchPackages(baseDistro)` runs the fetch command for the family, plus Flatpak and Snap when they're installed; a source with no packages is left out |
+| `internal/domain` | `constants.go` | Output paths (except the keys-only tarball path, hard-coded in `key.go`), install and fetch command strings per family plus `AURInstallCmd` (yay), `DotfilePaths`, key locations, package-managed systemd dirs (including the Nix store) |
 | | `metadata.go` | `SystemInfo`, `KeyDerivationParams`, `BackupData`, `EncryptedKey`, `Dotfile`, `BackupMetadata` |
 | | `automation.go` | `AutomationData`, `SystemDUnit`, `Cronjob` |
 | `internal/util` | `logging.go` | `Logger` with Debug/Info/Warn/Error levels (used by the automation package) |
+| | `shell.go` | `ShellQuote`: single-quotes a value for the install script (used by the automation and generator packages) |
 | `internal/testutil` | `testutil.go` | `FakeHome`, `WorkDir`, `FakePATH`, `Umask`, `FullDiskPath` (a link to `/dev/full`, for testing write and close errors), and helpers to write files with exact modes and read or write `.tar.gz` archives |
 
 ### 4.3 Flows
@@ -178,8 +180,7 @@ Quirks of `unified_backup.json` that tests and readers must expect:
 - `is_enabled` on units comes from the `*.wants`, `*.requires` and `*.upholds` links (always `false` before #39); `is_active` is always `false`. The user crontab's `path` is empty. Units and system cron files have a `mode` (omitted when 0, as in older archives).
 - `encrypted_keys` is keyed by each key's original path. Archives made before #38 use other keys; restore reads `original_path`, so both work.
 - `packages` keys come from `FetchPackages`: `official_packages`, `yay_packages` (Arch foreign packages), `flatpak_packages`, `snap_packages`.
-  - `flatpak_packages` and `snap_packages` are always present. When the tool isn't installed they hold `[""]`, which also adds 1 each to the printed package total.
-  - `official_packages` is missing for unknown families.
+  - A source with no packages is left out: Flatpak and Snap when the tool isn't installed, `yay_packages` when there are no foreign packages, `official_packages` for unknown families. Archives made before #44 hold `[""]` for a missing Flatpak or Snap; the install script ignores blank names.
 
 **Keys-only tarball** (menu 4): `integrity.hash` plus `backup.json` (`domain.BackupData`: timestamp, system info, encrypted keys, key-derivation params).
 
@@ -205,7 +206,7 @@ Adding a distro family today means editing four places, which must stay in step:
 1. `knownDistros` in `internal/platform/distro.go`
 2. The fetch and install command constants in `internal/domain/constants.go`
 3. The `switch` in `platform.FetchPackages`
-4. The `switch` in `generator.GenerateInstallScript`
+4. The `switch` in `officialInstallCmd` (`internal/core/generator/scripts.go`)
 
 VISION.md Phase 1 replaces this with one `PackageManager` implementation per family.
 
@@ -216,7 +217,8 @@ VISION.md Phase 1 replaces this with one `PackageManager` implementation per fam
 - Most core errors are wrapped with context (`fmt.Errorf("...: %w", err)`). The generator package mostly returns bare errors.
 - Every archive is written through `generator.WriteTarGz`, which reports errors from closing the tar, gzip and file writers and deletes a half-written archive. `GenerateInstallScript` deletes a half-written script the same way.
 - Per-item failures (one key, one dotfile) are printed as warnings and skipped rather than aborting the run. Restore counts its warnings and ends with "finished with N warning(s)" instead of "completed successfully" when there were any.
-- Go map iteration order is random. `GenerateInstallScript` loops over the packages map, so the order of script sections (official, yay, Flatpak, Snap) changes between runs. Sort keys before asserting on output in tests.
+- Go map iteration order is random. `CreateUnifiedBackup` prints its per-source package counts in map order. `GenerateInstallScript` writes its sections in a fixed order, and restore writes keys sorted by path. Sort keys before asserting on map-ordered output in tests.
+- The install script has no `set -e` and sticks to POSIX sh, so `sh install.sh` works too. Every step handles its own failure; packages that didn't install are collected with `add_failed`, and the script prints them and exits 1 at the end.
 
 ## 5. Intentional behaviour vs known bugs
 
@@ -240,14 +242,10 @@ These are real defects, not design choices. Fixes are planned in [VISION Phase 0
 | The install script uses the **source** distro's package manager, not the target's | `internal/core/backup/restore.go`, `generateInstallScript` |
 | Package fetch commands are wrong for every family except Arch (versions pinned, wrong columns, wrong `ls`) | `internal/domain/constants.go` |
 | `~/.config` is listed but skipped because folders are not walked | `internal/core/backup/dotfile_scanner.go` |
-| Unguarded lines (the Flatpak, snapd and yay bootstrap) stop the whole script under `set -e` when they fail | `internal/core/generator/scripts.go` |
-| The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are `[""]` rather than absent. On Arch, `pacman -S snapd` fails (snapd is not in the official repos), which stops the script | `internal/platform/packages.go`, `internal/core/generator/scripts.go` |
-| The yay bootstrap runs `pacman -S yay`, but yay is only in the AUR, so it fails on plain Arch | `internal/core/generator/scripts.go` |
 | All of `/etc/crontab` and every non-empty `/etc/cron.d` file are captured and restored, including package-provided files | `internal/core/automation/scanner.go` |
 | Keys are restored to the old machine's absolute paths (such as `/home/olduser/.ssh/...`), while dotfiles go to the new `$HOME`; a different username breaks key restore | `internal/core/backup/restore.go` |
 | The passphrase is echoed while typing | `internal/ui/backup_integration.go` |
 | `.npmrc` and shell history are stored in plain text, twice | `internal/domain/constants.go`, `unified_backup.go` |
-| Package names are written unquoted into the install script, whose lines call `sudo` | `internal/core/generator/scripts.go` |
 | Menu 4 (keys only) fails when `dist/` doesn't exist | `internal/ui/backup_integration.go`, `internal/core/backup/key.go` |
 | Pressing `q` in the menu prints "Invalid choice. Please select 1-5." | `internal/ui/orchestrator.go` |
 | The restore banner's date layout is `2006-01-09`, so the day always shows as `09` | `internal/core/backup/restore.go` |
@@ -324,7 +322,8 @@ When you work on a feature or a fix and tests are relevant, write them **in the 
 - Handle edge cases: empty input, missing files, missing commands, permission errors, partial failures.
 - Wrap errors with context (`fmt.Errorf("reading %s: %w", path, err)`). Don't panic in library code.
 - Never pass data from the system or an archive through `sh -c`. Run host commands with `exec.Command(name, args...)` and separate arguments.
-- When writing text into the generated install script, shell-quote every value that came from the system or an archive (single quotes, with embedded quotes escaped). Never interpolate it raw.
+- When writing text into the generated install script, shell-quote every value that came from the system or an archive with `util.ShellQuote` (single quotes, with embedded quotes escaped). Never interpolate it raw. Quoting doesn't stop a command from reading a value that starts with `-` as an option, so leave such values out.
+- Keep the install script POSIX sh (no bash arrays or `[[ ]]`): people run it with `sh`, which is dash on Debian and Ubuntu and BusyBox ash on Alpine.
 - Keep `internal/domain` free of I/O.
 - Check the error from `Close()` on anything you write (files, gzip and tar writers); errcheck enforces this. Write new archives with `generator.WriteTarGz`, which already does. For a file opened read-only, `defer func() { _ = f.Close() }()` is fine.
 - gosec flags directory modes above 0750 and file modes above 0600. Use the tight mode where you can (always for keys and `~/.ssh`). Where a wider mode is right, add `//nolint:gosec // <reason>`. Every `//nolint` must name the linter and give a reason (nolintlint).

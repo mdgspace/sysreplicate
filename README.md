@@ -2,7 +2,7 @@
 
 A small Go program for people who reinstall or switch Linux distributions and want their keys, a few config files, package lists, and homemade services in one archive.
 
-> **SysReplicate is a Linux-only setup snapshot.** It is not a disk clone, not Timeshift, and not a full home-folder backup. You pick an action from a terminal menu (entry point `cmd/sysreplicate/main.go`). There is no website, no flags, and no config file. Flatpak and Snap lists are always recorded, empty when the tool is missing, so the generated script installs Flatpak and snapd even if the old system had neither.
+> **SysReplicate is a Linux-only setup snapshot.** It is not a disk clone, not Timeshift, and not a full home-folder backup. You pick an action from a terminal menu (entry point `cmd/sysreplicate/main.go`). There is no website, no flags, and no config file.
 
 Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Windows and other systems it prints an error and stops.
 
@@ -15,7 +15,7 @@ Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Wind
 - Restore puts keys and config files back, then **writes a shell script** for packages and your services and cron jobs. It does not install packages for you.
 - Linux flavours are grouped into **9 families** (Debian-like, Arch-like, and so on) so Ubuntu and Mint both use `apt`.
 - Generated files go to `dist/` in the folder you run it from (gitignored in this repo). Restore overwrites files in your home folder after a single `y`.
-- **28** Go source files and **17** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
+- **29** Go source files and **18** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
 
 ## Table of contents
 
@@ -102,7 +102,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Analogy.** Movers leave boxes in the hallway and a punch-list for the electrician. They do not open the breaker panel.
 
-**Limits.** The script reads `dist/automation/` through its own path, so keep the two together. Package lines and service and cron steps are guarded, so one failure doesn't stop the rest, but the Flatpak, snapd and yay setup lines aren't: the script uses `set -e`, so a failure there stops it. Run with `sudo`, it leaves your crontab alone rather than give your jobs to root.
+**Limits.** The script reads `dist/automation/` through its own path, so keep the two together. Every step is guarded, so one failure doesn't stop the rest. Each package source installs in one batch, then one package at a time if the batch fails. At the end the script lists the packages that didn't install and exits with status 1. Run with `sudo`, it leaves your crontab and AUR packages alone, rather than give your jobs to root or run yay as root, which yay refuses. On Arch that also skips snaps when snapd has to come from the AUR. Details: [`docs/context/install-script.md`](docs/context/install-script.md).
 
 **Read next.** This split is local to those files. No external write-up; the paragraph above is the source.
 
@@ -165,6 +165,8 @@ chmod +x dist/restored_packages_install.sh
 ./dist/restored_packages_install.sh
 ```
 
+The script ends with a list of any packages it couldn't install.
+
 Use the same username on the new machine: keys are written back to their old absolute paths (such as `/home/olduser/.ssh/id_ed25519`), while dotfiles go to your current home. Cross-distro package names will miss. Prefer a **full** backup if you want menu restore — key-only tarballs are not wired up yet.
 
 ## 5. Configuration
@@ -199,7 +201,7 @@ internal/
   core/generator/            # shell scripts + smaller tarballs
   platform/                  # distro + packages
   domain/                    # constants + structs
-  util/logging.go
+  util/                      # logging + shell quoting
   testutil/                  # test helpers: fake home, fake PATH
 docs/
   vision/VISION.md           # long-term plan, every feature with an ID
@@ -208,7 +210,7 @@ AGENTS.md                    # architecture and rules for contributors and AI ag
 .github/                     # CI workflows + Dependabot
 ```
 
-28 Go source files and 17 test files. No Docker or LICENSE on `main`.
+29 Go source files and 18 test files. No Docker or LICENSE on `main`.
 
 ## 7. Interfaces
 
@@ -240,7 +242,7 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 | Names | Family | Install with |
 |-------|--------|----------------|
 | debian, ubuntu, linuxmint, pop | debian | `apt-get` |
-| arch, manjaro, endeavouros | arch | `pacman` + `yay` |
+| arch, manjaro, endeavouros | arch | `pacman` + `yay` (from your repos, or built from the AUR if missing) |
 | rhel, centos, rocky, alma | rhel | `dnf` |
 | fedora | fedora | `dnf` |
 | void | void | `xbps-install` |
@@ -249,7 +251,7 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 | nixos | nixos | `nix-env` |
 | gentoo | gentoo | `emerge` |
 
-Flatpak and Snap lists are always written, empty when the program is missing. The generated script then installs Flatpak and snapd on the new system if they’re absent, even when the old system had neither.
+Flatpak and Snap lists are recorded only when the program is installed. When the script needs yay, Flatpak or snapd and it's missing, it installs it first (snapd comes from the AUR on Arch). If that fails, it skips that source and lists its packages.
 
 ## 9. Testing
 
@@ -299,6 +301,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #39 | Services and cron jobs back up and restore: each enabled unit once, files unpacked beside the script, only enabled units enabled |
 | PR #38 | Every file in `~/.ssh` and `~/.gnupg` backed up, including the GnuPG public keyring |
 | PR #37 | Restore checks the passphrase and archive paths before writing anything |
 | PR #36 | golangci-lint on every Go file; archives and install scripts report write errors |
@@ -349,7 +352,9 @@ What can still be built **in this repository**.
 
 **Restore merge or replace?** Replace, after `y`.
 
-**Ubuntu packages on Arch?** The script still calls `apt-get`, the Ubuntu package manager, so every package line fails. See [§2.3](#23-map-to-a-family-not-a-clone).
+**Ubuntu packages on Arch?** The script still calls `apt-get`, the Ubuntu package manager, so every package fails and ends up in the list at the end. See [§2.3](#23-map-to-a-family-not-a-clone).
+
+**Some packages didn't install?** The script lists them at the end and exits with status 1. A package may have been renamed or dropped, or come from a repository the new system doesn't have yet; install those by hand. AUR packages need the script run as yourself, not with `sudo`.
 
 **Empty `~/.config` after restore?** It was never packed as a tree.
 

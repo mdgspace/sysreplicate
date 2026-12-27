@@ -129,7 +129,7 @@ Tables without a Status column are entirely planned.
 | ID | Feature | Detail | Phase | Status |
 |---|---|---|---|---|
 | PKG-01 | Native packages the user chose | Names only, no versions: `apt-mark showmanual`, `pacman -Qqen`, `dnf repoquery --userinstalled`, zypper's installed list minus `/var/lib/zypp/AutoInstalled`, `xbps-query -m`, `/etc/apk/world`, `/var/lib/portage/world`, Nix profile entries | 0 | 🟡 Arch only |
-| PKG-02 | Foreign packages | AUR packages (`pacman -Qqm`), locally installed `.deb` and `.rpm` files, with their source where known | 0 | 🟡 AUR only |
+| PKG-02 | Foreign packages | AUR packages (`pacman -Qqm`), locally installed `.deb` and `.rpm` files, with their source where known | 0 | 🟡 AUR only; the script sets up yay when it's missing |
 | PKG-03 | Repositories | PPAs and third-party apt sources, COPR, RPM Fusion, EPEL, multilib, Chaotic-AUR, Packman, OBS repos, with their signing keys | 2 | ⬜ |
 | PKG-04 | Package-manager settings | `pacman.conf` options, `dnf.conf`, apt preferences and pins, held or locked packages | 2 | ⬜ |
 | PKG-05 | Flatpak | Apps per installation (user and system), remotes, pinned versions, permission overrides | 2 | 🟡 list only |
@@ -290,7 +290,7 @@ This is where SysReplicate should be better than anything else.
 |---|---|---|---|---|
 | RST-01 | Pre-flight checks | Disk space, network, target fully updated, same username, archive verified | 2 | ⬜ |
 | RST-02 | Ordered apply | Repositories, system packages, Flatpak and Snap, language tools, configs, services, groups | 2 | ⬜ |
-| RST-03 | Batched installs | One transaction per package manager; failures reported per package | 0 | 🟡 one command per package, failures hidden |
+| RST-03 | Batched installs | One transaction per package manager; failures reported per package | 0 | ✅ one batch per source (per remote for Flatpak), retried one at a time; failures listed at the end |
 | RST-04 | Privileges per step | sudo, pkexec or run0 only for the steps that need it, each shown in the plan | 2 | ⬜ |
 | RST-05 | Conflict strategy | Keep a copy (default), skip or overwrite, per section or per file | 1 | 🟡 overwrites everything |
 | RST-06 | Staging restore | Write everything to a folder for inspection instead of in place | 2 | ⬜ |
@@ -473,7 +473,7 @@ Each run writes a structured log to `~/.local/state/sysreplicate/`. Every failur
 - A five-option terminal menu: full backup, restore, packages only, keys only, dotfiles only.
 - All of `~/.ssh` and `~/.gnupg`, encrypted with an Argon2id-derived key and AES-GCM.
 - Detection of 9 distro families from os-release.
-- Arch package capture works, and so do custom systemd units and cron. The other package commands, restore targeting the source distro, `~/.config` and plain-text secrets are known problems, listed in Phase 0.
+- Arch package capture and restore work, and so do custom systemd units and cron. The install script keeps going past failures and lists the packages that didn't install. The other package commands, restore targeting the source distro, `~/.config` and plain-text secrets are known problems, listed in Phase 0.
 - Unit and integration tests, and CI that runs them along with build, vet, lint and govulncheck, were added in December 2026.
 
 ### 10.2 Other tools
@@ -499,14 +499,10 @@ Small, independent fixes. No design decisions needed.
 | Record `VERSION_ID` and `VARIANT_ID` with the distro | SYS-01 | `internal/platform/distro.go` |
 | Build the install plan for the target distro, not the source | TR-01 | `internal/core/backup/restore.go` |
 | Rewrite the apt, dnf, zypper, xbps, apk, portage and nix package commands to list chosen packages by name only | PKG-01, PKG-14 | `internal/domain/constants.go` |
-| Batch installs, pass names as arguments, report failures | RST-03 | `internal/core/generator/scripts.go` |
 | Walk `~/.config` with a default exclude list | CFG-02 | `internal/core/backup/dotfile_scanner.go` |
 | Hide the passphrase while typing | ARC-05 | `internal/ui/backup_integration.go` |
 | Stop storing file contents inside the JSON; make shell history and `.npmrc` opt-in | CFG-07 | `internal/core/backup/unified_backup.go` |
-| Handle a missing `yay` on plain Arch (build it from the AUR or skip with a message) | PKG-02 | `internal/core/generator/scripts.go` |
-| Stop the generated script from aborting on the first unguarded failure under `set -e` | — | `internal/core/generator/scripts.go` |
 | Create `dist/` for keys-only backups; don't print an error when the user quits; fix the restore banner's date format | — | `internal/ui/`, `internal/core/backup/` |
-| Leave Flatpak and snapd out of the install script when the old system didn't use them | — | `internal/platform/packages.go`, `internal/core/generator/scripts.go` |
 | Read package lists from stdout only, and fail when a fetch command fails | — | `internal/platform/packages.go` |
 | Stop the Debian fetch command from writing fixed files in `/tmp` | PKG-01 | `internal/domain/constants.go` |
 | Tests for each package parser against recorded output (distro detection, encryption, backup, restore and script generation are already covered) | — | `internal/platform/` |
