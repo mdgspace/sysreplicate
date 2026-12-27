@@ -83,7 +83,7 @@ The full backup (menu 1) saves the systemd units the user wrote, which of them w
 ### D7. `install -D -m <mode>`, quoted values and `|| true` on every step
 
 - **Decision:** copy with `install`, quote every name and path, and guard each line.
-- **Why:** `install` replaces a symlink at the destination instead of writing through it into a package file, sets the mode and creates `/etc/cron.d` if it's missing. Quoting follows AGENTS.md §6.6. The script runs under `set -e`, so one unguarded failure (no systemd in a container, a wrong sudo password) used to stop everything after it.
+- **Why:** `install` replaces a symlink at the destination instead of writing through it into a package file, sets the mode and creates `/etc/cron.d` if it's missing. Quoting follows AGENTS.md §6.6, with `util.ShellQuote`. Each step is guarded so that one failure (no systemd in a container, a wrong sudo password) doesn't stop the rest; until #44 the script also ran under `set -e`, where one unguarded failure stopped everything after it.
 
 ### D8. Keep each file's mode, minus group and other write
 
@@ -186,4 +186,5 @@ Archive entries (new tar layout):
 
 | Date | PR | Change |
 |---|---|---|
+| 2026-12-27 | #44 | `shellQuote` moved to `util.ShellQuote`, shared with the package sections; the script no longer uses `set -e` (see [`install-script.md`](install-script.md)) |
 | 2026-12-26 | #39 | Context file written. Top-level unit scan with enabled state; masked units, aliases, NixOS and snap units skipped; restore unpacks files beside the script and enables only enabled units by full name; `crontab -l`; guarded, quoted script lines with recorded modes; unknown family still restores automation |
