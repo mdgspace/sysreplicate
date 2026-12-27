@@ -89,7 +89,7 @@ func TestIntegrationRunRestore(t *testing.T) {
 	if got := testutil.ReadFile(t, filepath.Join(home, ".bashrc")); got != bashrc {
 		t.Errorf(".bashrc restored as %q", got)
 	}
-	if script := testutil.ReadFile(t, domain.RestoreScriptPath); !strings.Contains(script, "sudo pacman -S --noconfirm vim || true\n") {
+	if script := testutil.ReadFile(t, domain.RestoreScriptPath); !strings.Contains(script, "sudo pacman -S --noconfirm 'vim' || true\n") {
 		t.Errorf("install script doesn't install vim:\n%s", script)
 	}
 }

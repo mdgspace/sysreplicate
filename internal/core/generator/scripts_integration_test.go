@@ -304,12 +304,18 @@ func TestIntegrationInstallScriptQuotesPackageNames(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip("known bug (AGENTS.md §5): Package names, unit names and file paths are written unquoted into the install script, whose lines call sudo; remove this skip in the PR that fixes it")
-
-	fakes := fakePackageTools("pwned")
 	// Logs each argument on its own line, so splitting shows.
-	fakes["pacman"] = "#!/bin/sh\nfor arg in \"$@\"; do printf 'arg %s\\n' \"$arg\" >> \"$FAKE_LOG\"; done\n"
-	packages := map[string][]string{"official_packages": {"vim;pwned"}}
+	const argLogger = "#!/bin/sh\nfor arg in \"$@\"; do printf '%s arg %s\\n' \"${0##*/}\" \"$arg\" >> \"$FAKE_LOG\"; done\n"
+	fakes := fakePackageTools("pwned")
+	for _, name := range []string{"pacman", "yay", "flatpak", "snap"} {
+		fakes[name] = argLogger
+	}
+	packages := map[string][]string{
+		"official_packages": {"vim;pwned"},
+		"yay_packages":      {"$(pwned)"},
+		"flatpak_packages":  {"it's\tapp`pwned`"},
+		"snap_packages":     {"a b|pwned"},
+	}
 
 	logged, runErr := runScript(t, "arch", packages, nil, fakes)
 	if runErr != nil {
@@ -318,7 +324,9 @@ func TestIntegrationInstallScriptQuotesPackageNames(t *testing.T) {
 	if slices.ContainsFunc(logged, func(line string) bool { return strings.HasPrefix(line, "pwned") }) {
 		t.Errorf("a package name ran a command: %q", logged)
 	}
-	if !slices.Contains(logged, "arg vim;pwned") {
-		t.Errorf("pacman didn't get the package name as one argument: %q", logged)
+	for _, want := range []string{"pacman arg vim;pwned", "yay arg $(pwned)", "flatpak arg it's", "flatpak arg app`pwned`", "snap arg a b|pwned"} {
+		if !slices.Contains(logged, want) {
+			t.Errorf("no %q line: a package name wasn't passed as one argument; logged %q", want, logged)
+		}
 	}
 }

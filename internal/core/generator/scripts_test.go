@@ -69,8 +69,8 @@ func TestGenerateInstallScriptFamilies(t *testing.T) {
 				"official_packages": {"curl", "", "git"},
 			}, nil)
 			assertBlock(t, lines, "echo 'Installing packages with "+tt.installCmd+"...'", []string{
-				tt.installCmd + " " + tt.pkgPrefix + "curl || true",
-				tt.installCmd + " " + tt.pkgPrefix + "git || true",
+				tt.installCmd + " '" + tt.pkgPrefix + "curl' || true",
+				tt.installCmd + " '" + tt.pkgPrefix + "git' || true",
 			})
 			if len(lines) != 6 {
 				t.Errorf("script has %d lines, want 6 (header, banner, 2 packages):\n%s", len(lines), strings.Join(lines, "\n"))
@@ -112,24 +112,24 @@ func TestGenerateInstallScriptAllSources(t *testing.T) {
 	}, nil)
 
 	assertBlock(t, lines, "echo 'Installing packages with sudo pacman -S --noconfirm...'", []string{
-		"sudo pacman -S --noconfirm base || true",
-		"sudo pacman -S --noconfirm vim || true",
+		"sudo pacman -S --noconfirm 'base' || true",
+		"sudo pacman -S --noconfirm 'vim' || true",
 	})
 	assertBlock(t, lines, "echo 'Installing AUR packages with yay...'", []string{
-		"yay -S --noconfirm visual-studio-code-bin || true",
+		"yay -S --noconfirm 'visual-studio-code-bin' || true",
 	})
 	assertBlock(t, lines, "if ! command -v flatpak >/dev/null; then", []string{
 		"  echo 'flatpak not found, installing flatpak...'",
 		"  sudo pacman -S --noconfirm flatpak",
 		"fi",
 		"echo 'Installing Flatpak packages...'",
-		"sudo flatpak install --noninteractive flathub\torg.mozilla.firefox || true",
+		"sudo flatpak install --noninteractive 'flathub' 'org.mozilla.firefox' || true",
 	})
 	// The snapd bootstrap above this block is a known bug on Arch; see
 	// TestGenerateInstallScriptArchSnapdBootstrap.
 	assertBlock(t, lines, "echo 'Installing Snap packages...'", []string{
-		"sudo snap install core22 || true",
-		"sudo snap install spotify || true",
+		"sudo snap install 'core22' || true",
+		"sudo snap install 'spotify' || true",
 	})
 	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "ignored") }) {
 		t.Error("packages from an unknown source were written to the script")
@@ -173,7 +173,7 @@ func TestGenerateInstallScriptOptionalManagersUseFamilyCommand(t *testing.T) {
 		"  sudo apt-get install -y flatpak",
 		"fi",
 		"echo 'Installing Flatpak packages...'",
-		"sudo flatpak install --noninteractive flathub\torg.gimp.GIMP || true",
+		"sudo flatpak install --noninteractive 'flathub' 'org.gimp.GIMP' || true",
 	})
 	assertBlock(t, lines, "if ! command -v snap >/dev/null; then", []string{
 		"  echo 'snap not found, installing snapd...'",
@@ -181,8 +181,21 @@ func TestGenerateInstallScriptOptionalManagersUseFamilyCommand(t *testing.T) {
 		"sudo systemctl enable --now snapd.socket",
 		"fi",
 		"echo 'Installing Snap packages...'",
-		"sudo snap install spotify || true",
+		"sudo snap install 'spotify' || true",
 	})
+}
+
+func TestFlatpakArgs(t *testing.T) {
+	tests := map[string]string{
+		"flathub\torg.gimp.GIMP": "'flathub' 'org.gimp.GIMP'",
+		"org.gimp.GIMP":          "'org.gimp.GIMP'",
+		"it's\tapp;reboot":       `'it'\''s' 'app;reboot'`,
+	}
+	for in, want := range tests {
+		if got := flatpakArgs(in); got != want {
+			t.Errorf("flatpakArgs(%q) = %s, want %s", in, got, want)
+		}
+	}
 }
 
 func TestGenerateInstallScriptAutomation(t *testing.T) {
@@ -276,6 +289,29 @@ func TestGenerateInstallScriptRemovesFailedScript(t *testing.T) {
 	}
 }
 
+func TestGenerateInstallScriptLeavesOutOptions(t *testing.T) {
+	lines := generate(t, "debian", map[string][]string{
+		"official_packages": {"-oDPkg::Pre-Invoke::=touch /tmp/pwned", "curl"},
+		"flatpak_packages":  {"--from=https://example.com/app.flatpakref\tapp", "flathub\t--user", "flathub\torg.gimp.GIMP"},
+		"snap_packages":     {"--dangerous"},
+	}, nil)
+	script := strings.Join(lines, "\n")
+	for _, option := range []string{"-oDPkg", "--from", "--user", "--dangerous"} {
+		if strings.Contains(script, option) {
+			t.Errorf("script passes %q, which the package manager would read as an option:\n%s", option, script)
+		}
+	}
+	for _, name := range []string{"'curl'", "'org.gimp.GIMP'"} {
+		if !strings.Contains(script, name) {
+			t.Errorf("script lost %s:\n%s", name, script)
+		}
+	}
+	// The Snap section's only name was dropped, so the section is too.
+	if strings.Contains(script, "snap") {
+		t.Errorf("script has a Snap section without snaps:\n%s", script)
+	}
+}
+
 func TestGenerateInstallScriptSkipsEmptyLists(t *testing.T) {
 	// Older backups record a missing Flatpak or Snap, and an empty AUR list, as [""].
 	for name, packages := range map[string]map[string][]string{
@@ -303,7 +339,7 @@ func TestGenerateInstallScriptSkipsEmptyLists(t *testing.T) {
 func TestGenerateInstallScriptTrimsNames(t *testing.T) {
 	lines := generate(t, "arch", map[string][]string{"official_packages": {" vim\n"}}, nil)
 	assertBlock(t, lines, "echo 'Installing packages with sudo pacman -S --noconfirm...'", []string{
-		"sudo pacman -S --noconfirm vim || true",
+		"sudo pacman -S --noconfirm 'vim' || true",
 	})
 }
 

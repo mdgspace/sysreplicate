@@ -8,6 +8,7 @@ import (
 
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
 	"github.com/mdgspace/sysreplicate/internal/domain"
+	"github.com/mdgspace/sysreplicate/internal/util"
 )
 
 // GenerateInstallScript creates a shell script to install all packages for the given distro,
@@ -76,15 +77,30 @@ func writePackages(script *strings.Builder, baseDistro string, packages map[stri
 	}
 }
 
-// packageNames returns the names in pkgs, trimmed, without blank ones.
+// packageNames returns the names in pkgs, trimmed, without blank ones or ones
+// a package manager would read as an option.
 func packageNames(pkgs []string) []string {
 	var names []string
 	for _, pkg := range pkgs {
-		if pkg = strings.TrimSpace(pkg); pkg != "" {
+		pkg = strings.TrimSpace(pkg)
+		if pkg != "" && !looksLikeOption(pkg) {
 			names = append(names, pkg)
 		}
 	}
 	return names
+}
+
+// looksLikeOption reports whether name, or the remote or app ID of a
+// "remote<TAB>app" Flatpak entry, starts with "-". Quoting doesn't stop a
+// command reading such a value as an option, and no real package, snap, app ID
+// or remote starts with "-".
+func looksLikeOption(name string) bool {
+	for _, field := range strings.Split(name, "\t") {
+		if strings.HasPrefix(field, "-") {
+			return true
+		}
+	}
+	return false
 }
 
 // officialInstallCmd returns the family's install command, or "" for an unknown family.
@@ -115,10 +131,9 @@ func writeOfficial(script *strings.Builder, baseDistro, installCmd string, pkgs 
 	fmt.Fprintf(script, "echo 'Installing packages with %s...'\n", installCmd)
 	for _, pkg := range pkgs {
 		if baseDistro == "nixos" {
-			fmt.Fprintf(script, "%s nixpkgs.%s || true\n", installCmd, pkg)
-		} else {
-			fmt.Fprintf(script, "%s %s || true\n", installCmd, pkg)
+			pkg = "nixpkgs." + pkg
 		}
+		fmt.Fprintf(script, "%s %s || true\n", installCmd, util.ShellQuote(pkg))
 	}
 }
 
@@ -126,7 +141,7 @@ func writeAUR(script *strings.Builder, pkgs []string) {
 	script.WriteString("if ! command -v yay >/dev/null; then\n  echo 'yay not found, installing yay...'\n  sudo pacman -S --noconfirm yay\nfi\n")
 	script.WriteString("echo 'Installing AUR packages with yay...'\n")
 	for _, pkg := range pkgs {
-		fmt.Fprintf(script, "yay -S --noconfirm %s || true\n", pkg)
+		fmt.Fprintf(script, "yay -S --noconfirm %s || true\n", util.ShellQuote(pkg))
 	}
 }
 
@@ -134,8 +149,18 @@ func writeFlatpak(script *strings.Builder, installCmd string, pkgs []string) {
 	fmt.Fprintf(script, "if ! command -v flatpak >/dev/null; then\n  echo 'flatpak not found, installing flatpak...'\n  %s flatpak\nfi\n", installCmd)
 	script.WriteString("echo 'Installing Flatpak packages...'\n")
 	for _, pkg := range pkgs {
-		fmt.Fprintf(script, "sudo flatpak install --noninteractive %s || true\n", pkg)
+		fmt.Fprintf(script, "sudo flatpak install --noninteractive %s || true\n", flatpakArgs(pkg))
 	}
+}
+
+// flatpakArgs splits a "remote<TAB>app" entry from flatpak list into quoted
+// install arguments. An entry without a remote installs from any remote.
+func flatpakArgs(entry string) string {
+	remote, app, found := strings.Cut(entry, "\t")
+	if !found {
+		return util.ShellQuote(entry)
+	}
+	return util.ShellQuote(remote) + " " + util.ShellQuote(app)
 }
 
 // writeSnap enables snapd.socket after installing snapd, which assumes systemd.
@@ -143,6 +168,6 @@ func writeSnap(script *strings.Builder, installCmd string, pkgs []string) {
 	fmt.Fprintf(script, "if ! command -v snap >/dev/null; then\n  echo 'snap not found, installing snapd...'\n  %s snapd\nsudo systemctl enable --now snapd.socket\nfi\n", installCmd)
 	script.WriteString("echo 'Installing Snap packages...'\n")
 	for _, pkg := range pkgs {
-		fmt.Fprintf(script, "sudo snap install %s || true\n", pkg)
+		fmt.Fprintf(script, "sudo snap install %s || true\n", util.ShellQuote(pkg))
 	}
 }
