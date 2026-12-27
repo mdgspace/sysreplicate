@@ -34,24 +34,26 @@ const fakeInstaller = fakeLogger + `for arg in "$@"; do
 done
 `
 
-// fakePackageTools are the commands an Arch install script may call.
+// fakePackageTools are the commands an Arch install script may call, run by
+// a user who isn't root.
 func fakePackageTools(names ...string) map[string]string {
-	fakes := map[string]string{"sudo": fakeSudo}
+	fakes := map[string]string{"sudo": fakeSudo, "id": fakeID(1000)}
 	for _, name := range names {
 		fakes[name] = fakeLogger
 	}
 	return fakes
 }
 
-// runScript generates an install script, runs it under bash with only fakes,
-// dirname and cp on PATH, from a folder other than the script's, and returns
-// the commands the fakes logged, the script's output and its exit error. bash gets a minimal
-// environment (PATH, FAKE_LOG and a temporary HOME), so BASH_ENV, the real
-// home and other host settings can't change what it runs.
+// runScript generates an install script, runs it under bash with only fakes
+// and a few file tools on PATH, from a folder other than the script's, and
+// returns the commands the fakes logged, the script's output and its exit
+// error. bash gets a minimal environment (PATH, FAKE_LOG, and a temporary HOME
+// and TMPDIR), so BASH_ENV, the real home and other host settings can't change
+// what it runs. It fails the test if the script leaves anything in TMPDIR.
 func runScript(t *testing.T, base string, packages map[string][]string, data *domain.AutomationData, fakes map[string]string) ([]string, string, error) {
 	t.Helper()
 	bash := testutil.LookPath(t, "bash")
-	binDir := testutil.FakePATH(t, fakes, "dirname", "cp")
+	binDir := testutil.FakePATH(t, fakes, "dirname", "cp", "mkdir", "mktemp", "rm")
 
 	dir := t.TempDir()
 	script := filepath.Join(dir, "install.sh")
@@ -62,13 +64,18 @@ func runScript(t *testing.T, base string, packages map[string][]string, data *do
 
 	cmd := exec.Command(bash, script) //nolint:gosec // runs a script this test generated, with only fake commands on PATH
 	cmd.Dir = t.TempDir()
+	tmpDir := t.TempDir()
 	cmd.Env = []string{
 		"PATH=" + binDir,
 		"FAKE_LOG=" + logPath,
 		"HOME=" + t.TempDir(),
+		"TMPDIR=" + tmpDir,
 	}
 	output, runErr := cmd.CombinedOutput()
 	t.Logf("script output:\n%s", output)
+	if left, _ := os.ReadDir(tmpDir); len(left) > 0 {
+		t.Errorf("script left %d temporary files", len(left))
+	}
 
 	logData, err := os.ReadFile(logPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -147,9 +154,10 @@ func TestIntegrationInstallScriptBootstrapsMissingManagers(t *testing.T) {
 			},
 		},
 		{
-			name:     "yay on arch",
+			// yay's own package isn't installed again with yay.
+			name:     "yay from the repos",
 			base:     "arch",
-			packages: map[string][]string{"yay_packages": {"visual-studio-code-bin"}},
+			packages: map[string][]string{"yay_packages": {"yay", "visual-studio-code-bin"}},
 			fakes:    map[string]string{"pacman": fakeInstaller},
 			want: []string{
 				"sudo pacman -S --noconfirm yay", "pacman -S --noconfirm yay",
@@ -210,6 +218,83 @@ func TestIntegrationInstallScriptBootstrapsMissingManagers(t *testing.T) {
 	}
 }
 
+func TestIntegrationInstallScriptBuildsYayFromAUR(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	// pacman can't install yay, as on plain Arch. git logs the clone's folder
+	// name and creates it; makepkg logs where it ran and installs a fake yay.
+	pacman := fakeLogger + `case " $* " in *" yay "*) exit 1 ;; esac` + "\n"
+	git := "#!/bin/sh\nprintf 'git %s %s %s %s %s\\n' \"$1\" \"$2\" \"$3\" \"$4\" \"${5##*/}\" >> \"$FAKE_LOG\"\nmkdir \"$5\"\n"
+	makepkg := "#!/bin/sh\nprintf 'makepkg %s in %s\\n' \"$*\" \"${PWD##*/}\" >> \"$FAKE_LOG\"\n" + `cp "${0%/*}/yay.fake" "${0%/*}/yay"` + "\n"
+	packages := map[string][]string{"yay_packages": {"visual-studio-code-bin"}}
+	tryRepos := []string{
+		"sudo pacman -S --noconfirm yay", "pacman -S --noconfirm yay",
+		"sudo pacman -S --noconfirm git base-devel", "pacman -S --noconfirm git base-devel",
+		"git clone --depth 1 https://aur.archlinux.org/yay-bin.git yay-bin",
+	}
+
+	t.Run("build works", func(t *testing.T) {
+		fakes := fakePackageTools()
+		fakes["pacman"], fakes["git"], fakes["makepkg"], fakes["yay.fake"] = pacman, git, makepkg, fakeLogger
+		logged, _, runErr := runScript(t, "arch", packages, nil, fakes)
+		if runErr != nil {
+			t.Fatalf("install script failed: %v", runErr)
+		}
+		want := append(slices.Clone(tryRepos), "makepkg -si --noconfirm in yay-bin", "yay -S --noconfirm visual-studio-code-bin")
+		if !slices.Equal(logged, want) {
+			t.Errorf("script ran\n%q\nwant\n%q", logged, want)
+		}
+	})
+
+	t.Run("clone fails", func(t *testing.T) {
+		fakes := fakePackageTools()
+		fakes["pacman"], fakes["git"], fakes["makepkg"] = pacman, fakeLogger+"exit 1\n", makepkg
+		logged, output, runErr := runScript(t, "arch", packages, nil, fakes)
+		if runErr != nil {
+			t.Fatalf("install script failed: %v", runErr)
+		}
+		if slices.ContainsFunc(logged, func(line string) bool { return strings.HasPrefix(line, "makepkg") }) {
+			t.Errorf("makepkg ran after the clone failed: %q", logged)
+		}
+		if !strings.Contains(output, "Skipped AUR packages: yay could not be installed.") {
+			t.Error("no message about the skipped AUR packages")
+		}
+	})
+
+	t.Run("build fails", func(t *testing.T) {
+		fakes := fakePackageTools()
+		fakes["pacman"], fakes["git"], fakes["makepkg"] = pacman, git, fakeLogger+"exit 1\n"
+		_, output, runErr := runScript(t, "arch", packages, nil, fakes)
+		if runErr != nil {
+			t.Fatalf("install script failed: %v", runErr)
+		}
+		if !strings.Contains(output, "Skipped AUR packages: yay could not be installed.") {
+			t.Error("no message about the skipped AUR packages")
+		}
+	})
+}
+
+func TestIntegrationInstallScriptSkipsAURAsRoot(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	fakes := fakePackageTools("pacman", "yay")
+	fakes["id"] = fakeID(0)
+	packages := map[string][]string{"official_packages": {"vim"}, "yay_packages": {"visual-studio-code-bin"}}
+
+	logged, output, runErr := runScript(t, "arch", packages, nil, fakes)
+	if runErr != nil {
+		t.Fatalf("install script failed: %v", runErr)
+	}
+	if want := []string{"sudo pacman -S --noconfirm vim", "pacman -S --noconfirm vim"}; !slices.Equal(logged, want) {
+		t.Errorf("script ran %q, want only %q", logged, want)
+	}
+	if !strings.Contains(output, "Skipped AUR packages: run this script as yourself, not with sudo, to install them.") {
+		t.Error("no message about the skipped AUR packages")
+	}
+}
+
 func TestIntegrationInstallScriptSkipsManagersItCannotInstall(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
@@ -223,7 +308,6 @@ func TestIntegrationInstallScriptSkipsManagersItCannotInstall(t *testing.T) {
 	fakes := fakePackageTools()
 	fakes["pacman"] = fakeLogger + "exit 1\n"
 	fakes["crontab"] = fakeCrontab
-	fakes["id"] = fakeID(1000)
 
 	logged, output, runErr := runScript(t, "arch", packages, data, fakes)
 	if runErr != nil {
@@ -299,7 +383,6 @@ func TestIntegrationInstallScriptAutomation(t *testing.T) {
 	fakes := fakePackageTools("pacman", "systemctl")
 	fakes["install"] = fakeInstall
 	fakes["crontab"] = fakeCrontab
-	fakes["id"] = fakeID(1000)
 	logged, _, runErr := runScript(t, "arch", map[string][]string{"official_packages": {"vim"}}, data, fakes)
 	if runErr != nil {
 		t.Fatalf("install script failed: %v", runErr)
@@ -336,7 +419,6 @@ func TestIntegrationInstallScriptAutomationKeepsGoing(t *testing.T) {
 	fakes := fakePackageTools("pacman")
 	fakes["sudo"] = fakeLogger + "exit 1\n"
 	fakes["crontab"] = fakeCrontab
-	fakes["id"] = fakeID(1000)
 	logged, _, runErr := runScript(t, "arch", nil, data, fakes)
 	if runErr != nil {
 		t.Fatalf("install script stopped on a failed automation step: %v", runErr)

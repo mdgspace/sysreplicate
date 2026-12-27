@@ -114,26 +114,19 @@ func TestGenerateInstallScriptAllSources(t *testing.T) {
 		"sudo pacman -S --noconfirm 'base' || true",
 		"sudo pacman -S --noconfirm 'vim' || true",
 	})
-	assertBlock(t, lines, "echo 'Installing AUR packages...'", []string{
-		"if ! command -v yay >/dev/null; then",
-		"  echo 'yay not found, installing yay...'",
-		"  sudo pacman -S --noconfirm yay",
-		"fi",
-		"if command -v yay >/dev/null; then",
-		"  yay -S --noconfirm 'visual-studio-code-bin' || true",
-		"else",
-		"  echo 'Skipped AUR packages: yay could not be installed.'",
-		"fi",
-	})
+	// The rest of the AUR section is checked in TestGenerateInstallScriptYayBootstrap.
+	if !slices.Contains(lines, "    yay -S --noconfirm 'visual-studio-code-bin' || true") {
+		t.Errorf("no AUR install line in script:\n%s", strings.Join(lines, "\n"))
+	}
 	assertBlock(t, lines, "echo 'Installing Flatpak packages...'", []string{
 		"if ! command -v flatpak >/dev/null; then",
 		"  echo 'flatpak not found, installing flatpak...'",
 		"  sudo pacman -S --noconfirm flatpak",
 		"fi",
-		"if command -v flatpak >/dev/null; then",
-		"  sudo flatpak install --noninteractive 'flathub' 'org.mozilla.firefox' || true",
-		"else",
+		"if ! command -v flatpak >/dev/null; then",
 		"  echo 'Skipped Flatpak packages: flatpak could not be installed.'",
+		"else",
+		"  sudo flatpak install --noninteractive 'flathub' 'org.mozilla.firefox' || true",
 		"fi",
 	})
 	assertBlock(t, lines, "echo 'Installing Snap packages...'", []string{
@@ -141,13 +134,13 @@ func TestGenerateInstallScriptAllSources(t *testing.T) {
 		"  echo 'snap not found, installing snapd...'",
 		"  yay -S --noconfirm snapd",
 		"fi",
-		"if command -v snap >/dev/null; then",
+		"if ! command -v snap >/dev/null; then",
+		"  echo 'Skipped Snap packages: snapd could not be installed.'",
+		"else",
 		"  sudo systemctl enable --now snapd.socket &&",
 		"    sudo snap wait system seed.loaded",
 		"  sudo snap install 'core22' || true",
 		"  sudo snap install 'spotify' || true",
-		"else",
-		"  echo 'Skipped Snap packages: snapd could not be installed.'",
 		"fi",
 	})
 	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "ignored") }) {
@@ -187,13 +180,11 @@ func TestGenerateInstallScriptOptionalManagersUseFamilyCommand(t *testing.T) {
 		"flatpak_packages": {"flathub\torg.gimp.GIMP"},
 		"snap_packages":    {"spotify"},
 	}, nil)
-	assertBlock(t, lines, "if ! command -v flatpak >/dev/null; then", []string{
-		"  echo 'flatpak not found, installing flatpak...'",
+	assertBlock(t, lines, "  echo 'flatpak not found, installing flatpak...'", []string{
 		"  sudo apt-get install -y flatpak",
 		"fi",
 	})
-	assertBlock(t, lines, "if ! command -v snap >/dev/null; then", []string{
-		"  echo 'snap not found, installing snapd...'",
+	assertBlock(t, lines, "  echo 'snap not found, installing snapd...'", []string{
 		"  sudo apt-get install -y snapd",
 		"fi",
 	})
@@ -370,10 +361,51 @@ func TestGenerateInstallScriptArchSnapdBootstrap(t *testing.T) {
 }
 
 func TestGenerateInstallScriptYayBootstrap(t *testing.T) {
-	t.Skip("known bug (AGENTS.md §5): The yay bootstrap runs pacman -S yay, but yay is only in the AUR, so it fails on plain Arch; remove this skip in the PR that fixes it")
-
 	lines := generate(t, "arch", map[string][]string{"yay_packages": {"visual-studio-code-bin"}}, nil)
-	if slices.Contains(lines, "  sudo pacman -S --noconfirm yay") {
-		t.Error("script bootstraps yay from the official repos, where it doesn't exist")
+	// yay comes from the repos where a distro carries it, as Manjaro does, and
+	// is otherwise built from the AUR. Neither works as root.
+	assertBlock(t, lines, "echo 'Installing AUR packages...'", []string{
+		`if [ "$(id -u)" -eq 0 ]; then`,
+		"  echo 'Skipped AUR packages: run this script as yourself, not with sudo, to install them.'",
+		"else",
+		"  if ! command -v yay >/dev/null; then",
+		"    echo 'yay not found, installing yay...'",
+		"    if ! sudo pacman -S --noconfirm yay; then",
+		"      echo 'yay is not in your repos, building it from the AUR...'",
+		"      if build_dir=$(mktemp -d); then",
+		"        sudo pacman -S --noconfirm git base-devel &&",
+		`          git clone --depth 1 https://aur.archlinux.org/yay-bin.git "$build_dir/yay-bin" &&`,
+		`          (cd "$build_dir/yay-bin" && makepkg -si --noconfirm)`,
+		`        rm -rf "$build_dir"`,
+		"      fi",
+		"    fi",
+		"  fi",
+		"  if ! command -v yay >/dev/null; then",
+		"    echo 'Skipped AUR packages: yay could not be installed.'",
+		"  else",
+		"    yay -S --noconfirm 'visual-studio-code-bin' || true",
+		"  fi",
+		"fi",
+	})
+}
+
+func TestGenerateInstallScriptLeavesOutYay(t *testing.T) {
+	// yay is set up before the AUR packages install, so installing yay's own
+	// package as well would only conflict with it.
+	lines := generate(t, "arch", map[string][]string{"yay_packages": {"yay", "visual-studio-code-bin", "yay-git"}}, nil)
+	assertBlock(t, lines, "    echo 'Skipped AUR packages: yay could not be installed.'", []string{
+		"  else",
+		"    yay -S --noconfirm 'visual-studio-code-bin' || true",
+		"  fi",
+	})
+
+	// With nothing else to install, the section only sets yay up.
+	lines = generate(t, "arch", map[string][]string{"yay_packages": {"yay-bin"}}, nil)
+	assertBlock(t, lines, "    echo 'Skipped AUR packages: yay could not be installed.'", []string{
+		"  fi",
+		"fi",
+	})
+	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "yay -S") }) {
+		t.Errorf("script installs yay with yay:\n%s", strings.Join(lines, "\n"))
 	}
 }

@@ -299,7 +299,7 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 			"#!/bin/bash",
 			"sudo pacman -S --noconfirm 'base' || true",
 			"sudo pacman -S --noconfirm 'vim' || true",
-			"  yay -S --noconfirm 'visual-studio-code-bin' || true",
+			"    yay -S --noconfirm 'visual-studio-code-bin' || true",
 			"  sudo flatpak install --noninteractive 'flathub' 'org.mozilla.firefox' || true",
 			"  sudo snap install 'firefox' || true",
 			`sudo install -D -m 0644 "$automation_dir"/'systemd/backup.service' '/etc/systemd/system/backup.service' || true`,

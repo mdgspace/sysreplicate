@@ -139,13 +139,44 @@ func writeOfficial(script *strings.Builder, baseDistro, installCmd string, pkgs 
 }
 
 func writeAUR(script *strings.Builder, pkgs []string) {
+	// yay is there by the time these install, so its own package is left out:
+	// another build of it would conflict with the one installed.
 	var install strings.Builder
 	for _, pkg := range pkgs {
-		fmt.Fprintf(&install, "yay -S --noconfirm %s || true\n", util.ShellQuote(pkg))
+		if !isYay(pkg) {
+			fmt.Fprintf(&install, "yay -S --noconfirm %s || true\n", util.ShellQuote(pkg))
+		}
 	}
-	yay := manager{label: "AUR", command: "yay", pkg: "yay", setup: domain.ArchInstallCmd + " yay\n"}
-	writeManagerSection(script, yay, install.String())
+	yay := manager{label: "AUR", command: "yay", pkg: "yay", setup: yaySetup}
+	var section strings.Builder
+	writeManagerSection(&section, yay, install.String())
+
+	script.WriteString("echo 'Installing AUR packages...'\n")
+	// yay and makepkg refuse to run as root.
+	script.WriteString("if [ \"$(id -u)\" -eq 0 ]; then\n")
+	script.WriteString("  echo 'Skipped AUR packages: run this script as yourself, not with sudo, to install them.'\n")
+	script.WriteString("else\n")
+	script.WriteString(indent(section.String()))
+	script.WriteString("fi\n")
 }
+
+// isYay reports whether pkg is one of the AUR builds of yay.
+func isYay(pkg string) bool {
+	return pkg == "yay" || pkg == "yay-bin" || pkg == "yay-git"
+}
+
+// yaySetup installs yay from the repos, which Manjaro and some other Arch-based
+// distros carry, or else builds yay-bin, its prebuilt release, from the AUR.
+const yaySetup = "if ! " + domain.ArchInstallCmd + ` yay; then
+  echo 'yay is not in your repos, building it from the AUR...'
+  if build_dir=$(mktemp -d); then
+    ` + domain.ArchInstallCmd + ` git base-devel &&
+      git clone --depth 1 https://aur.archlinux.org/yay-bin.git "$build_dir/yay-bin" &&
+      (cd "$build_dir/yay-bin" && makepkg -si --noconfirm)
+    rm -rf "$build_dir"
+  fi
+fi
+`
 
 func writeFlatpak(script *strings.Builder, installCmd string, pkgs []string) {
 	var install strings.Builder
@@ -153,6 +184,7 @@ func writeFlatpak(script *strings.Builder, installCmd string, pkgs []string) {
 		fmt.Fprintf(&install, "sudo flatpak install --noninteractive %s || true\n", flatpakArgs(pkg))
 	}
 	flatpak := manager{label: "Flatpak", command: "flatpak", pkg: "flatpak", setup: installCmd + " flatpak\n"}
+	script.WriteString("echo 'Installing Flatpak packages...'\n")
 	writeManagerSection(script, flatpak, install.String())
 }
 
@@ -181,6 +213,7 @@ func writeSnap(script *strings.Builder, baseDistro, installCmd string, pkgs []st
 		snapdCmd = "yay -S --noconfirm"
 	}
 	snap := manager{label: "Snap", command: "snap", pkg: "snapd", setup: snapdCmd + " snapd\n"}
+	script.WriteString("echo 'Installing Snap packages...'\n")
 	writeManagerSection(script, snap, install.String())
 }
 
@@ -193,17 +226,19 @@ type manager struct {
 }
 
 // writeManagerSection writes a section that sets up m when it's missing, then
-// runs install, or skips the packages with a message if m still isn't there.
+// skips the packages with a message if m still isn't there, or else runs
+// install, which may be empty.
 func writeManagerSection(script *strings.Builder, m manager, install string) {
-	fmt.Fprintf(script, "echo 'Installing %s packages...'\n", m.label)
 	fmt.Fprintf(script, "if ! command -v %s >/dev/null; then\n", m.command)
 	fmt.Fprintf(script, "  echo '%s not found, installing %s...'\n", m.command, m.pkg)
 	script.WriteString(indent(m.setup))
 	script.WriteString("fi\n")
-	fmt.Fprintf(script, "if command -v %s >/dev/null; then\n", m.command)
-	script.WriteString(indent(install))
-	script.WriteString("else\n")
+	fmt.Fprintf(script, "if ! command -v %s >/dev/null; then\n", m.command)
 	fmt.Fprintf(script, "  echo 'Skipped %s packages: %s could not be installed.'\n", m.label, m.pkg)
+	if install != "" {
+		script.WriteString("else\n")
+		script.WriteString(indent(install))
+	}
 	script.WriteString("fi\n")
 }
 
