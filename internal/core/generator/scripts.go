@@ -31,7 +31,8 @@ func GenerateInstallScript(baseDistro string, packages map[string][]string, auto
 	}()
 
 	var script strings.Builder
-	script.WriteString("#!/bin/bash\nset -e\necho 'Starting package installation...'\n")
+	// No set -e: every step handles its own failure, so one can't stop the rest.
+	script.WriteString("#!/bin/bash\necho 'Starting package installation...'\n")
 	writePackages(&script, baseDistro, packages)
 
 	if automationData != nil {
@@ -73,7 +74,7 @@ func writePackages(script *strings.Builder, baseDistro string, packages map[stri
 		writeFlatpak(script, installCmd, pkgs)
 	}
 	if pkgs := packageNames(packages["snap_packages"]); len(pkgs) > 0 {
-		writeSnap(script, installCmd, pkgs)
+		writeSnap(script, baseDistro, installCmd, pkgs)
 	}
 }
 
@@ -138,19 +139,21 @@ func writeOfficial(script *strings.Builder, baseDistro, installCmd string, pkgs 
 }
 
 func writeAUR(script *strings.Builder, pkgs []string) {
-	script.WriteString("if ! command -v yay >/dev/null; then\n  echo 'yay not found, installing yay...'\n  sudo pacman -S --noconfirm yay\nfi\n")
-	script.WriteString("echo 'Installing AUR packages with yay...'\n")
+	var install strings.Builder
 	for _, pkg := range pkgs {
-		fmt.Fprintf(script, "yay -S --noconfirm %s || true\n", util.ShellQuote(pkg))
+		fmt.Fprintf(&install, "yay -S --noconfirm %s || true\n", util.ShellQuote(pkg))
 	}
+	yay := manager{label: "AUR", command: "yay", pkg: "yay", setup: domain.ArchInstallCmd + " yay\n"}
+	writeManagerSection(script, yay, install.String())
 }
 
 func writeFlatpak(script *strings.Builder, installCmd string, pkgs []string) {
-	fmt.Fprintf(script, "if ! command -v flatpak >/dev/null; then\n  echo 'flatpak not found, installing flatpak...'\n  %s flatpak\nfi\n", installCmd)
-	script.WriteString("echo 'Installing Flatpak packages...'\n")
+	var install strings.Builder
 	for _, pkg := range pkgs {
-		fmt.Fprintf(script, "sudo flatpak install --noninteractive %s || true\n", flatpakArgs(pkg))
+		fmt.Fprintf(&install, "sudo flatpak install --noninteractive %s || true\n", flatpakArgs(pkg))
 	}
+	flatpak := manager{label: "Flatpak", command: "flatpak", pkg: "flatpak", setup: installCmd + " flatpak\n"}
+	writeManagerSection(script, flatpak, install.String())
 }
 
 // flatpakArgs splits a "remote<TAB>app" entry from flatpak list into quoted
@@ -163,11 +166,48 @@ func flatpakArgs(entry string) string {
 	return util.ShellQuote(remote) + " " + util.ShellQuote(app)
 }
 
-// writeSnap enables snapd.socket after installing snapd, which assumes systemd.
-func writeSnap(script *strings.Builder, installCmd string, pkgs []string) {
-	fmt.Fprintf(script, "if ! command -v snap >/dev/null; then\n  echo 'snap not found, installing snapd...'\n  %s snapd\nsudo systemctl enable --now snapd.socket\nfi\n", installCmd)
-	script.WriteString("echo 'Installing Snap packages...'\n")
+// writeSnap starts snapd before installing snaps, even when snap was already
+// there: snapd may have come in with the official or AUR packages, and
+// installing it doesn't start it on Arch. Starting it assumes systemd. snapd
+// isn't in Arch's official repos, so on Arch it comes from the AUR.
+func writeSnap(script *strings.Builder, baseDistro, installCmd string, pkgs []string) {
+	var install strings.Builder
+	install.WriteString("sudo systemctl enable --now snapd.socket &&\n  sudo snap wait system seed.loaded\n")
 	for _, pkg := range pkgs {
-		fmt.Fprintf(script, "sudo snap install %s || true\n", util.ShellQuote(pkg))
+		fmt.Fprintf(&install, "sudo snap install %s || true\n", util.ShellQuote(pkg))
 	}
+	snapdCmd := installCmd
+	if baseDistro == "arch" {
+		snapdCmd = "yay -S --noconfirm"
+	}
+	snap := manager{label: "Snap", command: "snap", pkg: "snapd", setup: snapdCmd + " snapd\n"}
+	writeManagerSection(script, snap, install.String())
+}
+
+// manager is a package manager the script installs first if it's missing.
+type manager struct {
+	label   string // names its packages in messages, such as "Flatpak"
+	command string // the command the script looks for
+	pkg     string // the package that provides command
+	setup   string // lines that install pkg
+}
+
+// writeManagerSection writes a section that sets up m when it's missing, then
+// runs install, or skips the packages with a message if m still isn't there.
+func writeManagerSection(script *strings.Builder, m manager, install string) {
+	fmt.Fprintf(script, "echo 'Installing %s packages...'\n", m.label)
+	fmt.Fprintf(script, "if ! command -v %s >/dev/null; then\n", m.command)
+	fmt.Fprintf(script, "  echo '%s not found, installing %s...'\n", m.command, m.pkg)
+	script.WriteString(indent(m.setup))
+	script.WriteString("fi\n")
+	fmt.Fprintf(script, "if command -v %s >/dev/null; then\n", m.command)
+	script.WriteString(indent(install))
+	script.WriteString("else\n")
+	fmt.Fprintf(script, "  echo 'Skipped %s packages: %s could not be installed.'\n", m.label, m.pkg)
+	script.WriteString("fi\n")
+}
+
+// indent puts two spaces before each line of lines.
+func indent(lines string) string {
+	return "  " + strings.ReplaceAll(strings.TrimSuffix(lines, "\n"), "\n", "\n  ") + "\n"
 }

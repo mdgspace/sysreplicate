@@ -14,7 +14,7 @@ import (
 	"github.com/mdgspace/sysreplicate/internal/testutil"
 )
 
-const scriptHeader = "#!/bin/bash\nset -e\necho 'Starting package installation...'\n"
+const scriptHeader = "#!/bin/bash\necho 'Starting package installation...'\n"
 
 // generate writes an install script into a temporary folder and returns its lines.
 func generate(t *testing.T, base string, packages map[string][]string, data *domain.AutomationData) []string {
@@ -72,8 +72,8 @@ func TestGenerateInstallScriptFamilies(t *testing.T) {
 				tt.installCmd + " '" + tt.pkgPrefix + "curl' || true",
 				tt.installCmd + " '" + tt.pkgPrefix + "git' || true",
 			})
-			if len(lines) != 6 {
-				t.Errorf("script has %d lines, want 6 (header, banner, 2 packages):\n%s", len(lines), strings.Join(lines, "\n"))
+			if len(lines) != 5 {
+				t.Errorf("script has %d lines, want 5 (header, banner, 2 packages):\n%s", len(lines), strings.Join(lines, "\n"))
 			}
 		})
 	}
@@ -86,7 +86,6 @@ func TestGenerateInstallScriptUnknownFamily(t *testing.T) {
 	}
 	header := []string{
 		"#!/bin/bash",
-		"set -e",
 		"echo 'Starting package installation...'",
 		"echo 'Unsupported distro: skipping package installation.'",
 	}
@@ -115,21 +114,41 @@ func TestGenerateInstallScriptAllSources(t *testing.T) {
 		"sudo pacman -S --noconfirm 'base' || true",
 		"sudo pacman -S --noconfirm 'vim' || true",
 	})
-	assertBlock(t, lines, "echo 'Installing AUR packages with yay...'", []string{
-		"yay -S --noconfirm 'visual-studio-code-bin' || true",
+	assertBlock(t, lines, "echo 'Installing AUR packages...'", []string{
+		"if ! command -v yay >/dev/null; then",
+		"  echo 'yay not found, installing yay...'",
+		"  sudo pacman -S --noconfirm yay",
+		"fi",
+		"if command -v yay >/dev/null; then",
+		"  yay -S --noconfirm 'visual-studio-code-bin' || true",
+		"else",
+		"  echo 'Skipped AUR packages: yay could not be installed.'",
+		"fi",
 	})
-	assertBlock(t, lines, "if ! command -v flatpak >/dev/null; then", []string{
+	assertBlock(t, lines, "echo 'Installing Flatpak packages...'", []string{
+		"if ! command -v flatpak >/dev/null; then",
 		"  echo 'flatpak not found, installing flatpak...'",
 		"  sudo pacman -S --noconfirm flatpak",
 		"fi",
-		"echo 'Installing Flatpak packages...'",
-		"sudo flatpak install --noninteractive 'flathub' 'org.mozilla.firefox' || true",
+		"if command -v flatpak >/dev/null; then",
+		"  sudo flatpak install --noninteractive 'flathub' 'org.mozilla.firefox' || true",
+		"else",
+		"  echo 'Skipped Flatpak packages: flatpak could not be installed.'",
+		"fi",
 	})
-	// The snapd bootstrap above this block is a known bug on Arch; see
-	// TestGenerateInstallScriptArchSnapdBootstrap.
 	assertBlock(t, lines, "echo 'Installing Snap packages...'", []string{
-		"sudo snap install 'core22' || true",
-		"sudo snap install 'spotify' || true",
+		"if ! command -v snap >/dev/null; then",
+		"  echo 'snap not found, installing snapd...'",
+		"  yay -S --noconfirm snapd",
+		"fi",
+		"if command -v snap >/dev/null; then",
+		"  sudo systemctl enable --now snapd.socket &&",
+		"    sudo snap wait system seed.loaded",
+		"  sudo snap install 'core22' || true",
+		"  sudo snap install 'spotify' || true",
+		"else",
+		"  echo 'Skipped Snap packages: snapd could not be installed.'",
+		"fi",
 	})
 	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "ignored") }) {
 		t.Error("packages from an unknown source were written to the script")
@@ -145,7 +164,7 @@ func TestGenerateInstallScriptSectionOrder(t *testing.T) {
 	}
 	banners := []string{
 		"echo 'Installing packages with sudo pacman -S --noconfirm...'",
-		"echo 'Installing AUR packages with yay...'",
+		"echo 'Installing AUR packages...'",
 		"echo 'Installing Flatpak packages...'",
 		"echo 'Installing Snap packages...'",
 	}
@@ -172,16 +191,11 @@ func TestGenerateInstallScriptOptionalManagersUseFamilyCommand(t *testing.T) {
 		"  echo 'flatpak not found, installing flatpak...'",
 		"  sudo apt-get install -y flatpak",
 		"fi",
-		"echo 'Installing Flatpak packages...'",
-		"sudo flatpak install --noninteractive 'flathub' 'org.gimp.GIMP' || true",
 	})
 	assertBlock(t, lines, "if ! command -v snap >/dev/null; then", []string{
 		"  echo 'snap not found, installing snapd...'",
 		"  sudo apt-get install -y snapd",
-		"sudo systemctl enable --now snapd.socket",
 		"fi",
-		"echo 'Installing Snap packages...'",
-		"sudo snap install 'spotify' || true",
 	})
 }
 
@@ -344,13 +358,14 @@ func TestGenerateInstallScriptTrimsNames(t *testing.T) {
 }
 
 func TestGenerateInstallScriptArchSnapdBootstrap(t *testing.T) {
-	t.Skip(`known bug (AGENTS.md §5): The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are [""] rather than absent. On Arch, pacman -S snapd fails (snapd is not in the official repos), which stops the script; remove this skip in the PR that fixes it`)
-
 	lines := generate(t, "arch", map[string][]string{"snap_packages": {"spotify"}}, nil)
 	for _, line := range lines {
 		if strings.Contains(line, "pacman -S --noconfirm snapd") {
 			t.Errorf("script installs snapd from the official repos, where it doesn't exist: %q", line)
 		}
+	}
+	if !slices.Contains(lines, "  yay -S --noconfirm snapd") {
+		t.Errorf("script doesn't install snapd from the AUR:\n%s", strings.Join(lines, "\n"))
 	}
 }
 

@@ -2,6 +2,7 @@ package generator
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,18 @@ const (
 	fakeSudo   = fakeLogger + "exec \"$@\"\n"
 )
 
+// fakeInstaller is a fake package manager that logs its arguments and, when
+// asked to install flatpak, snapd or yay, copies itself in as that manager's
+// command, so the script finds the manager afterwards.
+const fakeInstaller = fakeLogger + `for arg in "$@"; do
+  case "$arg" in
+    flatpak) cp "$0" "${0%/*}/flatpak" ;;
+    snapd) cp "$0" "${0%/*}/snap" ;;
+    yay) cp "$0" "${0%/*}/yay" ;;
+  esac
+done
+`
+
 // fakePackageTools are the commands an Arch install script may call.
 func fakePackageTools(names ...string) map[string]string {
 	fakes := map[string]string{"sudo": fakeSudo}
@@ -30,15 +43,15 @@ func fakePackageTools(names ...string) map[string]string {
 	return fakes
 }
 
-// runScript generates an install script, runs it under bash with only fakes
-// and dirname on PATH, from a folder other than the script's, and returns the
-// commands the fakes logged and the script's exit error. bash gets a minimal
+// runScript generates an install script, runs it under bash with only fakes,
+// dirname and cp on PATH, from a folder other than the script's, and returns
+// the commands the fakes logged, the script's output and its exit error. bash gets a minimal
 // environment (PATH, FAKE_LOG and a temporary HOME), so BASH_ENV, the real
 // home and other host settings can't change what it runs.
-func runScript(t *testing.T, base string, packages map[string][]string, data *domain.AutomationData, fakes map[string]string) ([]string, error) {
+func runScript(t *testing.T, base string, packages map[string][]string, data *domain.AutomationData, fakes map[string]string) ([]string, string, error) {
 	t.Helper()
 	bash := testutil.LookPath(t, "bash")
-	binDir := testutil.FakePATH(t, fakes, "dirname")
+	binDir := testutil.FakePATH(t, fakes, "dirname", "cp")
 
 	dir := t.TempDir()
 	script := filepath.Join(dir, "install.sh")
@@ -65,7 +78,7 @@ func runScript(t *testing.T, base string, packages map[string][]string, data *do
 	if len(logData) == 0 {
 		logged = nil
 	}
-	return logged, runErr
+	return logged, string(output), runErr
 }
 
 func sorted(lines []string) []string {
@@ -89,19 +102,22 @@ func TestIntegrationInstallScriptArch(t *testing.T) {
 	testutil.WriteFile(t, bashEnv, "printf 'BASH_ENV leaked\\n' >> \"$FAKE_LOG\"\n", 0o600)
 	t.Setenv("BASH_ENV", bashEnv)
 
-	logged, runErr := runScript(t, "arch", packages, nil, fakePackageTools("pacman", "yay", "flatpak", "snap", "systemctl"))
+	logged, _, runErr := runScript(t, "arch", packages, nil, fakePackageTools("pacman", "yay", "flatpak", "snap", "systemctl"))
 	if runErr != nil {
 		t.Fatalf("install script failed: %v", runErr)
 	}
 
-	// yay, flatpak and snap are present, so nothing is bootstrapped. The tab in
-	// the Flatpak entry splits it into the remote and the app ID.
+	// yay, flatpak and snap are present, so nothing is bootstrapped, but snapd
+	// is still started. The tab in the Flatpak entry splits it into the remote
+	// and the app ID.
 	want := []string{
 		"sudo pacman -S --noconfirm base", "pacman -S --noconfirm base",
 		"sudo pacman -S --noconfirm vim", "pacman -S --noconfirm vim",
 		"yay -S --noconfirm visual-studio-code-bin",
 		"sudo flatpak install --noninteractive flathub org.mozilla.firefox",
 		"flatpak install --noninteractive flathub org.mozilla.firefox",
+		"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
+		"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
 		"sudo snap install spotify", "snap install spotify",
 	}
 	if got := sorted(logged); !slices.Equal(got, sorted(want)) {
@@ -113,45 +129,117 @@ func TestIntegrationInstallScriptBootstrapsMissingManagers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	// Arch's snapd bootstrap is a known bug (see TestGenerateInstallScriptArchSnapdBootstrap),
-	// so snapd is checked on Debian.
 	tests := []struct {
 		name     string
 		base     string
 		packages map[string][]string
-		fakes    []string
+		fakes    map[string]string
 		want     []string
 	}{
 		{
 			name:     "flatpak on arch",
 			base:     "arch",
 			packages: map[string][]string{"flatpak_packages": {"flathub\torg.gimp.GIMP"}},
-			fakes:    []string{"pacman"},
-			want:     []string{"sudo pacman -S --noconfirm flatpak", "pacman -S --noconfirm flatpak"},
+			fakes:    map[string]string{"pacman": fakeInstaller},
+			want: []string{
+				"sudo pacman -S --noconfirm flatpak", "pacman -S --noconfirm flatpak",
+				"sudo flatpak install --noninteractive flathub org.gimp.GIMP", "flatpak install --noninteractive flathub org.gimp.GIMP",
+			},
+		},
+		{
+			name:     "yay on arch",
+			base:     "arch",
+			packages: map[string][]string{"yay_packages": {"visual-studio-code-bin"}},
+			fakes:    map[string]string{"pacman": fakeInstaller},
+			want: []string{
+				"sudo pacman -S --noconfirm yay", "pacman -S --noconfirm yay",
+				"yay -S --noconfirm visual-studio-code-bin",
+			},
 		},
 		{
 			name:     "snapd on debian",
 			base:     "debian",
 			packages: map[string][]string{"snap_packages": {"spotify"}},
-			fakes:    []string{"apt-get", "systemctl"},
+			fakes:    map[string]string{"apt-get": fakeInstaller, "systemctl": fakeLogger},
 			want: []string{
 				"sudo apt-get install -y snapd", "apt-get install -y snapd",
 				"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
+				"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
+				"sudo snap install spotify", "snap install spotify",
+			},
+		},
+		{
+			name:     "snapd from the AUR on arch",
+			base:     "arch",
+			packages: map[string][]string{"snap_packages": {"spotify"}},
+			fakes:    map[string]string{"yay": fakeInstaller, "systemctl": fakeLogger},
+			want: []string{
+				"yay -S --noconfirm snapd",
+				"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
+				"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
+				"sudo snap install spotify", "snap install spotify",
+			},
+		},
+		{
+			// Installing snapd doesn't start it on Arch, so it is started even
+			// though snap is there by the time the Snap section runs.
+			name:     "snapd with the AUR packages on arch",
+			base:     "arch",
+			packages: map[string][]string{"yay_packages": {"snapd"}, "snap_packages": {"spotify"}},
+			fakes:    map[string]string{"yay": fakeInstaller, "systemctl": fakeLogger},
+			want: []string{
+				"yay -S --noconfirm snapd",
+				"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
+				"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
+				"sudo snap install spotify", "snap install spotify",
 			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			logged, runErr := runScript(t, tt.base, tt.packages, nil, fakePackageTools(tt.fakes...))
+			fakes := fakePackageTools()
+			maps.Copy(fakes, tt.fakes)
+			logged, _, runErr := runScript(t, tt.base, tt.packages, nil, fakes)
 			if runErr != nil {
 				t.Fatalf("install script failed: %v", runErr)
 			}
-			// The manager itself is still a missing command afterwards, so its
-			// install line fails under `|| true`; the bootstrap must come first.
-			if !slices.Equal(logged[:min(len(tt.want), len(logged))], tt.want) {
-				t.Errorf("script ran %q, want it to start with %q", logged, tt.want)
+			if !slices.Equal(logged, tt.want) {
+				t.Errorf("script ran\n%q\nwant\n%q", logged, tt.want)
 			}
 		})
+	}
+}
+
+func TestIntegrationInstallScriptSkipsManagersItCannotInstall(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	packages := map[string][]string{
+		"yay_packages":     {"visual-studio-code-bin"},
+		"flatpak_packages": {"flathub\torg.gimp.GIMP"},
+		"snap_packages":    {"spotify"},
+	}
+	data := &domain.AutomationData{UserCronjobs: []domain.Cronjob{{Content: "0 * * * * echo hi\n", Type: "user"}}}
+	fakes := fakePackageTools()
+	fakes["pacman"] = fakeLogger + "exit 1\n"
+	fakes["crontab"] = fakeCrontab
+	fakes["id"] = fakeID(1000)
+
+	logged, output, runErr := runScript(t, "arch", packages, data, fakes)
+	if runErr != nil {
+		t.Fatalf("install script failed: %v", runErr)
+	}
+	for _, msg := range []string{
+		"Skipped AUR packages: yay could not be installed.",
+		"Skipped Flatpak packages: flatpak could not be installed.",
+		"Skipped Snap packages: snapd could not be installed.",
+	} {
+		if !strings.Contains(output, msg) {
+			t.Errorf("output has no %q", msg)
+		}
+	}
+	if !slices.Contains(logged, "crontab 0 * * * * echo hi") {
+		t.Errorf("the script stopped before restoring the crontab; ran %q", logged)
 	}
 }
 
@@ -163,7 +251,7 @@ func TestIntegrationInstallScriptContinuesAfterFailedPackage(t *testing.T) {
 	fakes["pacman"] = fakeLogger + "[ \"$3\" = broken ] && exit 1\nexit 0\n"
 	packages := map[string][]string{"official_packages": {"broken", "vim"}}
 
-	logged, runErr := runScript(t, "arch", packages, nil, fakes)
+	logged, _, runErr := runScript(t, "arch", packages, nil, fakes)
 	if runErr != nil {
 		t.Fatalf("one failed package stopped the script: %v", runErr)
 	}
@@ -212,7 +300,7 @@ func TestIntegrationInstallScriptAutomation(t *testing.T) {
 	fakes["install"] = fakeInstall
 	fakes["crontab"] = fakeCrontab
 	fakes["id"] = fakeID(1000)
-	logged, runErr := runScript(t, "arch", map[string][]string{"official_packages": {"vim"}}, data, fakes)
+	logged, _, runErr := runScript(t, "arch", map[string][]string{"official_packages": {"vim"}}, data, fakes)
 	if runErr != nil {
 		t.Fatalf("install script failed: %v", runErr)
 	}
@@ -249,7 +337,7 @@ func TestIntegrationInstallScriptAutomationKeepsGoing(t *testing.T) {
 	fakes["sudo"] = fakeLogger + "exit 1\n"
 	fakes["crontab"] = fakeCrontab
 	fakes["id"] = fakeID(1000)
-	logged, runErr := runScript(t, "arch", nil, data, fakes)
+	logged, _, runErr := runScript(t, "arch", nil, data, fakes)
 	if runErr != nil {
 		t.Fatalf("install script stopped on a failed automation step: %v", runErr)
 	}
@@ -266,7 +354,7 @@ func TestIntegrationInstallScriptAutomationAsRoot(t *testing.T) {
 	fakes := fakePackageTools("pacman")
 	fakes["crontab"] = fakeCrontab
 	fakes["id"] = fakeID(0)
-	logged, runErr := runScript(t, "arch", nil, data, fakes)
+	logged, _, runErr := runScript(t, "arch", nil, data, fakes)
 	if runErr != nil {
 		t.Fatalf("install script failed: %v", runErr)
 	}
@@ -290,7 +378,7 @@ func TestIntegrationInstallScriptNoOptionalManagersWhenNoneUsed(t *testing.T) {
 		"flatpak_packages":  {""},
 		"snap_packages":     {""},
 	}
-	logged, runErr := runScript(t, "arch", packages, nil, fakePackageTools("pacman", "systemctl"))
+	logged, _, runErr := runScript(t, "arch", packages, nil, fakePackageTools("pacman", "systemctl"))
 	if runErr != nil {
 		t.Fatalf("install script failed: %v", runErr)
 	}
@@ -317,7 +405,7 @@ func TestIntegrationInstallScriptQuotesPackageNames(t *testing.T) {
 		"snap_packages":     {"a b|pwned"},
 	}
 
-	logged, runErr := runScript(t, "arch", packages, nil, fakes)
+	logged, _, runErr := runScript(t, "arch", packages, nil, fakes)
 	if runErr != nil {
 		t.Fatalf("install script failed: %v", runErr)
 	}
