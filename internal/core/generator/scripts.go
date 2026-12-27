@@ -60,18 +60,31 @@ func writePackages(script *strings.Builder, baseDistro string, packages map[stri
 		script.WriteString("echo 'Unsupported distro: skipping package installation.'\n")
 		return
 	}
-	if pkgs, ok := packages["official_packages"]; ok {
+	// A section with no names is skipped, so a manager the old system didn't use
+	// isn't set up. Older backups record a missing Flatpak or Snap as [""].
+	if pkgs := packageNames(packages["official_packages"]); len(pkgs) > 0 {
 		writeOfficial(script, baseDistro, installCmd, pkgs)
 	}
-	if pkgs, ok := packages["yay_packages"]; ok {
+	if pkgs := packageNames(packages["yay_packages"]); len(pkgs) > 0 {
 		writeAUR(script, pkgs)
 	}
-	if pkgs, ok := packages["flatpak_packages"]; ok {
+	if pkgs := packageNames(packages["flatpak_packages"]); len(pkgs) > 0 {
 		writeFlatpak(script, installCmd, pkgs)
 	}
-	if pkgs, ok := packages["snap_packages"]; ok {
+	if pkgs := packageNames(packages["snap_packages"]); len(pkgs) > 0 {
 		writeSnap(script, installCmd, pkgs)
 	}
+}
+
+// packageNames returns the names in pkgs, trimmed, without blank ones.
+func packageNames(pkgs []string) []string {
+	var names []string
+	for _, pkg := range pkgs {
+		if pkg = strings.TrimSpace(pkg); pkg != "" {
+			names = append(names, pkg)
+		}
+	}
+	return names
 }
 
 // officialInstallCmd returns the family's install command, or "" for an unknown family.
@@ -101,9 +114,6 @@ func officialInstallCmd(baseDistro string) string {
 func writeOfficial(script *strings.Builder, baseDistro, installCmd string, pkgs []string) {
 	fmt.Fprintf(script, "echo 'Installing packages with %s...'\n", installCmd)
 	for _, pkg := range pkgs {
-		if pkg == "" {
-			continue
-		}
 		if baseDistro == "nixos" {
 			fmt.Fprintf(script, "%s nixpkgs.%s || true\n", installCmd, pkg)
 		} else {
@@ -116,9 +126,6 @@ func writeAUR(script *strings.Builder, pkgs []string) {
 	script.WriteString("if ! command -v yay >/dev/null; then\n  echo 'yay not found, installing yay...'\n  sudo pacman -S --noconfirm yay\nfi\n")
 	script.WriteString("echo 'Installing AUR packages with yay...'\n")
 	for _, pkg := range pkgs {
-		if pkg == "" {
-			continue
-		}
 		fmt.Fprintf(script, "yay -S --noconfirm %s || true\n", pkg)
 	}
 }
@@ -127,9 +134,6 @@ func writeFlatpak(script *strings.Builder, installCmd string, pkgs []string) {
 	fmt.Fprintf(script, "if ! command -v flatpak >/dev/null; then\n  echo 'flatpak not found, installing flatpak...'\n  %s flatpak\nfi\n", installCmd)
 	script.WriteString("echo 'Installing Flatpak packages...'\n")
 	for _, pkg := range pkgs {
-		if pkg == "" {
-			continue
-		}
 		fmt.Fprintf(script, "sudo flatpak install --noninteractive %s || true\n", pkg)
 	}
 }
@@ -139,9 +143,6 @@ func writeSnap(script *strings.Builder, installCmd string, pkgs []string) {
 	fmt.Fprintf(script, "if ! command -v snap >/dev/null; then\n  echo 'snap not found, installing snapd...'\n  %s snapd\nsudo systemctl enable --now snapd.socket\nfi\n", installCmd)
 	script.WriteString("echo 'Installing Snap packages...'\n")
 	for _, pkg := range pkgs {
-		if pkg == "" {
-			continue
-		}
 		fmt.Fprintf(script, "sudo snap install %s || true\n", pkg)
 	}
 }

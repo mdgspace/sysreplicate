@@ -276,19 +276,35 @@ func TestGenerateInstallScriptRemovesFailedScript(t *testing.T) {
 	}
 }
 
-func TestGenerateInstallScriptSkipsEmptyOptionalLists(t *testing.T) {
-	t.Skip(`known bug (AGENTS.md §5): The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are [""] rather than absent; remove this skip in the PR that fixes it`)
-
-	lines := generate(t, "arch", map[string][]string{
-		"official_packages": {"vim"},
-		"flatpak_packages":  {""},
-		"snap_packages":     {""},
-	}, nil)
-	for _, line := range lines {
-		if strings.Contains(line, "flatpak") || strings.Contains(line, "snap") {
-			t.Errorf("script mentions Flatpak or Snap without any of their packages: %q", line)
-		}
+func TestGenerateInstallScriptSkipsEmptyLists(t *testing.T) {
+	// Older backups record a missing Flatpak or Snap, and an empty AUR list, as [""].
+	for name, packages := range map[string]map[string][]string{
+		"blank names": {
+			"official_packages": {"", "  "},
+			"yay_packages":      {""},
+			"flatpak_packages":  {""},
+			"snap_packages":     {""},
+		},
+		"empty lists": {
+			"official_packages": {},
+			"yay_packages":      nil,
+			"flatpak_packages":  {},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := generate(t, "arch", packages, nil)
+			if want := strings.Split(strings.TrimSuffix(scriptHeader, "\n"), "\n"); !slices.Equal(lines, want) {
+				t.Errorf("script = %q, want only the header %q", lines, want)
+			}
+		})
 	}
+}
+
+func TestGenerateInstallScriptTrimsNames(t *testing.T) {
+	lines := generate(t, "arch", map[string][]string{"official_packages": {" vim\n"}}, nil)
+	assertBlock(t, lines, "echo 'Installing packages with sudo pacman -S --noconfirm...'", []string{
+		"sudo pacman -S --noconfirm vim || true",
+	})
 }
 
 func TestGenerateInstallScriptArchSnapdBootstrap(t *testing.T) {

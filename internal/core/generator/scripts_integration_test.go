@@ -284,9 +284,7 @@ func TestIntegrationInstallScriptNoOptionalManagersWhenNoneUsed(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip(`known bug (AGENTS.md §5): The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are [""] rather than absent; remove this skip in the PR that fixes it`)
-
-	// What FetchPackages records on a system without Flatpak and Snap.
+	// What older versions of FetchPackages recorded on a system without Flatpak and Snap.
 	packages := map[string][]string{
 		"official_packages": {"vim"},
 		"flatpak_packages":  {""},

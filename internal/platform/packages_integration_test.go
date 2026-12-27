@@ -34,7 +34,7 @@ printf 'firefox   129.0      4650   latest/stable  mozilla     -\n'
 )
 
 // Real tools the fetch command pipelines use. Everything else on PATH is fake.
-var pipelineTools = []string{"sh", "cut", "awk", "true"}
+var pipelineTools = []string{"sh", "cut", "awk"}
 
 func TestIntegrationFetchPackagesArch(t *testing.T) {
 	if testing.Short() {
@@ -87,19 +87,42 @@ func TestIntegrationFetchPackagesWithoutFlatpakOrSnap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip(`known bug (AGENTS.md §5): The install script always installs Flatpak and snapd when they're missing, even if the old system had neither, because their lists are [""] rather than absent; remove this skip in the PR that fixes it`)
-
 	testutil.FakePATH(t, map[string]string{"pacman": fakePacman}, pipelineTools...)
 
 	got := FetchPackages("arch")
 
 	for _, key := range []string{"flatpak_packages", "snap_packages"} {
-		if pkgs, ok := got[key]; ok && len(pkgs) > 0 {
-			t.Errorf("%s = %q with the tool missing, want it absent or empty", key, pkgs)
+		if pkgs, ok := got[key]; ok {
+			t.Errorf("%s = %q with the tool missing, want it absent", key, pkgs)
 		}
 	}
 	if want := []string{"base", "linux", "vim"}; !reflect.DeepEqual(got["official_packages"], want) {
 		t.Errorf("official_packages = %q, want %q", got["official_packages"], want)
+	}
+}
+
+func TestIntegrationFetchPackagesLeavesOutEmptyLists(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	// No AUR packages, and Flatpak without apps.
+	const pacmanWithoutForeign = `#!/bin/sh
+case "$1" in
+  -Qen) printf 'base 3-2\n\nvim 9.1.0-1\n' ;;
+  -Qem) ;;
+  *) exit 2 ;;
+esac
+`
+	testutil.FakePATH(t, map[string]string{
+		"pacman":  pacmanWithoutForeign,
+		"flatpak": "#!/bin/sh\n",
+	}, pipelineTools...)
+
+	got := FetchPackages("arch")
+
+	want := map[string][]string{"official_packages": {"base", "vim"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("FetchPackages(arch) = %q, want %q", got, want)
 	}
 }
 
@@ -127,6 +150,16 @@ esac
 		}
 		if pkgs := nonEmpty(got["yay_packages"]); len(pkgs) > 0 {
 			t.Errorf("yay_packages = %q, want no packages", pkgs)
+		}
+	})
+
+	t.Run("snap without snaps", func(t *testing.T) {
+		// snap list prints this on stderr, and exits 0, when no snap is installed.
+		const emptySnap = "#!/bin/sh\necho \"No snaps are installed yet. Try 'snap install hello-world'.\" >&2\n"
+		testutil.FakePATH(t, map[string]string{"pacman": fakePacman, "snap": emptySnap}, pipelineTools...)
+
+		if pkgs, ok := FetchPackages("arch")["snap_packages"]; ok {
+			t.Errorf("snap_packages = %q with no snaps installed, want it absent", pkgs)
 		}
 	})
 
@@ -240,7 +273,7 @@ func TestIntegrationFetchPackagesOtherFamilies(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.base, func(t *testing.T) {
-			testutil.FakePATH(t, tt.fakes, "sh", "sort", "comm", "xargs", "rm", "tail", "awk", "cut", "true")
+			testutil.FakePATH(t, tt.fakes, "sh", "sort", "comm", "xargs", "rm", "tail", "awk", "cut")
 			got := FetchPackages(tt.base)["official_packages"]
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("official_packages = %q, want %q", got, tt.want)

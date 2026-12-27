@@ -51,23 +51,31 @@ func FetchPackages(baseDistro string) map[string][]string {
 			log.Println("Error retrieving ", key, ": ", err)
 			continue
 		}
-		packageMap[key] = strings.Split(strings.TrimSpace(string(output)), "\n")
+		if names := splitLines(string(output)); len(names) > 0 {
+			packageMap[key] = names
+		}
 	}
 	return packageMap
 }
 
-func addOptionalPackageManagers(cmds map[string]*exec.Cmd) {
-	_, err := exec.LookPath("flatpak")
-	if err == nil {
-		cmds["flatpak_packages"] = exec.Command("sh", "-c", domain.FlatpakFetchCmd)
-	} else {
-		cmds["flatpak_packages"] = exec.Command("true")
+// splitLines returns the non-blank lines of output, trimmed.
+func splitLines(output string) []string {
+	var lines []string
+	for _, line := range strings.Split(output, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
 	}
+	return lines
+}
 
-	_, err = exec.LookPath("snap")
-	if err == nil {
+// addOptionalPackageManagers lists Flatpak and Snap packages only when the tool
+// is installed, so the install script doesn't set up a manager nobody used.
+func addOptionalPackageManagers(cmds map[string]*exec.Cmd) {
+	if _, err := exec.LookPath("flatpak"); err == nil {
+		cmds["flatpak_packages"] = exec.Command("sh", "-c", domain.FlatpakFetchCmd)
+	}
+	if _, err := exec.LookPath("snap"); err == nil {
 		cmds["snap_packages"] = exec.Command("sh", "-c", domain.SnapFetchCmd)
-	} else {
-		cmds["snap_packages"] = exec.Command("true")
 	}
 }
