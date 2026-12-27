@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -52,7 +53,12 @@ func fakePackageTools(names ...string) map[string]string {
 // what it runs. It fails the test if the script leaves anything in TMPDIR.
 func runScript(t *testing.T, base string, packages map[string][]string, data *domain.AutomationData, fakes map[string]string) ([]string, string, error) {
 	t.Helper()
-	bash := testutil.LookPath(t, "bash")
+	return runScriptWith(t, []string{testutil.LookPath(t, "bash")}, base, packages, data, fakes)
+}
+
+// runScriptWith is runScript with the script run by shell instead of bash.
+func runScriptWith(t *testing.T, shell []string, base string, packages map[string][]string, data *domain.AutomationData, fakes map[string]string) ([]string, string, error) {
+	t.Helper()
 	binDir := testutil.FakePATH(t, fakes, "dirname", "cp", "mkdir", "mktemp", "rm")
 
 	dir := t.TempDir()
@@ -62,7 +68,7 @@ func runScript(t *testing.T, base string, packages map[string][]string, data *do
 	}
 	logPath := filepath.Join(dir, "fake.log")
 
-	cmd := exec.Command(bash, script) //nolint:gosec // runs a script this test generated, with only fake commands on PATH
+	cmd := exec.Command(shell[0], append(shell[1:], script)...) //nolint:gosec // runs a script this test generated, with only fake commands on PATH
 	cmd.Dir = t.TempDir()
 	tmpDir := t.TempDir()
 	cmd.Env = []string{
@@ -88,12 +94,6 @@ func runScript(t *testing.T, base string, packages map[string][]string, data *do
 	return logged, string(output), runErr
 }
 
-func sorted(lines []string) []string {
-	out := slices.Clone(lines)
-	slices.Sort(out)
-	return out
-}
-
 func TestIntegrationInstallScriptArch(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
@@ -115,20 +115,19 @@ func TestIntegrationInstallScriptArch(t *testing.T) {
 	}
 
 	// yay, flatpak and snap are present, so nothing is bootstrapped, but snapd
-	// is still started. The tab in the Flatpak entry splits it into the remote
-	// and the app ID.
+	// is still started. Each source installs its packages in one go, and the
+	// tab in the Flatpak entry splits it into the remote and the app ID.
 	want := []string{
-		"sudo pacman -S --noconfirm base", "pacman -S --noconfirm base",
-		"sudo pacman -S --noconfirm vim", "pacman -S --noconfirm vim",
-		"yay -S --noconfirm visual-studio-code-bin",
+		"sudo pacman -S --needed --noconfirm base vim", "pacman -S --needed --noconfirm base vim",
+		"yay -S --needed --noconfirm visual-studio-code-bin",
 		"sudo flatpak install --noninteractive flathub org.mozilla.firefox",
 		"flatpak install --noninteractive flathub org.mozilla.firefox",
 		"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
 		"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
 		"sudo snap install spotify", "snap install spotify",
 	}
-	if got := sorted(logged); !slices.Equal(got, sorted(want)) {
-		t.Errorf("script ran\n%q\nwant (any order)\n%q", logged, want)
+	if !slices.Equal(logged, want) {
+		t.Errorf("script ran\n%q\nwant\n%q", logged, want)
 	}
 }
 
@@ -149,7 +148,7 @@ func TestIntegrationInstallScriptBootstrapsMissingManagers(t *testing.T) {
 			packages: map[string][]string{"flatpak_packages": {"flathub\torg.gimp.GIMP"}},
 			fakes:    map[string]string{"pacman": fakeInstaller},
 			want: []string{
-				"sudo pacman -S --noconfirm flatpak", "pacman -S --noconfirm flatpak",
+				"sudo pacman -S --needed --noconfirm flatpak", "pacman -S --needed --noconfirm flatpak",
 				"sudo flatpak install --noninteractive flathub org.gimp.GIMP", "flatpak install --noninteractive flathub org.gimp.GIMP",
 			},
 		},
@@ -160,8 +159,8 @@ func TestIntegrationInstallScriptBootstrapsMissingManagers(t *testing.T) {
 			packages: map[string][]string{"yay_packages": {"yay", "visual-studio-code-bin"}},
 			fakes:    map[string]string{"pacman": fakeInstaller},
 			want: []string{
-				"sudo pacman -S --noconfirm yay", "pacman -S --noconfirm yay",
-				"yay -S --noconfirm visual-studio-code-bin",
+				"sudo pacman -S --needed --noconfirm yay", "pacman -S --needed --noconfirm yay",
+				"yay -S --needed --noconfirm visual-studio-code-bin",
 			},
 		},
 		{
@@ -182,7 +181,7 @@ func TestIntegrationInstallScriptBootstrapsMissingManagers(t *testing.T) {
 			packages: map[string][]string{"snap_packages": {"spotify"}},
 			fakes:    map[string]string{"yay": fakeInstaller, "systemctl": fakeLogger},
 			want: []string{
-				"yay -S --noconfirm snapd",
+				"yay -S --needed --noconfirm snapd",
 				"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
 				"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
 				"sudo snap install spotify", "snap install spotify",
@@ -196,7 +195,7 @@ func TestIntegrationInstallScriptBootstrapsMissingManagers(t *testing.T) {
 			packages: map[string][]string{"yay_packages": {"snapd"}, "snap_packages": {"spotify"}},
 			fakes:    map[string]string{"yay": fakeInstaller, "systemctl": fakeLogger},
 			want: []string{
-				"yay -S --noconfirm snapd",
+				"yay -S --needed --noconfirm snapd",
 				"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
 				"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
 				"sudo snap install spotify", "snap install spotify",
@@ -229,8 +228,8 @@ func TestIntegrationInstallScriptBuildsYayFromAUR(t *testing.T) {
 	makepkg := "#!/bin/sh\nprintf 'makepkg %s in %s\\n' \"$*\" \"${PWD##*/}\" >> \"$FAKE_LOG\"\n" + `cp "${0%/*}/yay.fake" "${0%/*}/yay"` + "\n"
 	packages := map[string][]string{"yay_packages": {"visual-studio-code-bin"}}
 	tryRepos := []string{
-		"sudo pacman -S --noconfirm yay", "pacman -S --noconfirm yay",
-		"sudo pacman -S --noconfirm git base-devel", "pacman -S --noconfirm git base-devel",
+		"sudo pacman -S --needed --noconfirm yay", "pacman -S --needed --noconfirm yay",
+		"sudo pacman -S --needed --noconfirm git base-devel", "pacman -S --needed --noconfirm git base-devel",
 		"git clone --depth 1 https://aur.archlinux.org/yay-bin.git yay-bin",
 	}
 
@@ -241,7 +240,7 @@ func TestIntegrationInstallScriptBuildsYayFromAUR(t *testing.T) {
 		if runErr != nil {
 			t.Fatalf("install script failed: %v", runErr)
 		}
-		want := append(slices.Clone(tryRepos), "makepkg -si --noconfirm in yay-bin", "yay -S --noconfirm visual-studio-code-bin")
+		want := append(slices.Clone(tryRepos), "makepkg -si --noconfirm in yay-bin", "yay -S --needed --noconfirm visual-studio-code-bin")
 		if !slices.Equal(logged, want) {
 			t.Errorf("script ran\n%q\nwant\n%q", logged, want)
 		}
@@ -251,9 +250,7 @@ func TestIntegrationInstallScriptBuildsYayFromAUR(t *testing.T) {
 		fakes := fakePackageTools()
 		fakes["pacman"], fakes["git"], fakes["makepkg"] = pacman, fakeLogger+"exit 1\n", makepkg
 		logged, output, runErr := runScript(t, "arch", packages, nil, fakes)
-		if runErr != nil {
-			t.Fatalf("install script failed: %v", runErr)
-		}
+		assertFailed(t, runErr, output, "visual-studio-code-bin")
 		if slices.ContainsFunc(logged, func(line string) bool { return strings.HasPrefix(line, "makepkg") }) {
 			t.Errorf("makepkg ran after the clone failed: %q", logged)
 		}
@@ -266,9 +263,7 @@ func TestIntegrationInstallScriptBuildsYayFromAUR(t *testing.T) {
 		fakes := fakePackageTools()
 		fakes["pacman"], fakes["git"], fakes["makepkg"] = pacman, git, fakeLogger+"exit 1\n"
 		_, output, runErr := runScript(t, "arch", packages, nil, fakes)
-		if runErr != nil {
-			t.Fatalf("install script failed: %v", runErr)
-		}
+		assertFailed(t, runErr, output, "visual-studio-code-bin")
 		if !strings.Contains(output, "Skipped AUR packages: yay could not be installed.") {
 			t.Error("no message about the skipped AUR packages")
 		}
@@ -284,10 +279,8 @@ func TestIntegrationInstallScriptSkipsAURAsRoot(t *testing.T) {
 	packages := map[string][]string{"official_packages": {"vim"}, "yay_packages": {"visual-studio-code-bin"}}
 
 	logged, output, runErr := runScript(t, "arch", packages, nil, fakes)
-	if runErr != nil {
-		t.Fatalf("install script failed: %v", runErr)
-	}
-	if want := []string{"sudo pacman -S --noconfirm vim", "pacman -S --noconfirm vim"}; !slices.Equal(logged, want) {
+	assertFailed(t, runErr, output, "visual-studio-code-bin")
+	if want := []string{"sudo pacman -S --needed --noconfirm vim", "pacman -S --needed --noconfirm vim"}; !slices.Equal(logged, want) {
 		t.Errorf("script ran %q, want only %q", logged, want)
 	}
 	if !strings.Contains(output, "Skipped AUR packages: run this script as yourself, not with sudo, to install them.") {
@@ -310,9 +303,7 @@ func TestIntegrationInstallScriptSkipsManagersItCannotInstall(t *testing.T) {
 	fakes["crontab"] = fakeCrontab
 
 	logged, output, runErr := runScript(t, "arch", packages, data, fakes)
-	if runErr != nil {
-		t.Fatalf("install script failed: %v", runErr)
-	}
+	assertFailed(t, runErr, output, "visual-studio-code-bin", "org.gimp.GIMP", "spotify")
 	for _, msg := range []string{
 		"Skipped AUR packages: yay could not be installed.",
 		"Skipped Flatpak packages: flatpak could not be installed.",
@@ -327,20 +318,94 @@ func TestIntegrationInstallScriptSkipsManagersItCannotInstall(t *testing.T) {
 	}
 }
 
-func TestIntegrationInstallScriptContinuesAfterFailedPackage(t *testing.T) {
+func TestIntegrationInstallScriptRetriesFailedBatch(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
 	fakes := fakePackageTools()
-	fakes["pacman"] = fakeLogger + "[ \"$3\" = broken ] && exit 1\nexit 0\n"
-	packages := map[string][]string{"official_packages": {"broken", "vim"}}
+	fakes["pacman"] = fakeLogger + `case " $* " in *" broken "*) exit 1 ;; esac` + "\n"
 
-	logged, _, runErr := runScript(t, "arch", packages, nil, fakes)
-	if runErr != nil {
-		t.Fatalf("one failed package stopped the script: %v", runErr)
+	t.Run("batch", func(t *testing.T) {
+		packages := map[string][]string{"official_packages": {"broken", "vim", "git"}}
+		logged, output, runErr := runScript(t, "arch", packages, nil, fakes)
+		assertFailed(t, runErr, output, "broken")
+		// One bad name fails the whole batch, so each package is tried on its own.
+		want := []string{
+			"sudo pacman -S --needed --noconfirm broken vim git", "pacman -S --needed --noconfirm broken vim git",
+			"sudo pacman -S --needed --noconfirm broken", "pacman -S --needed --noconfirm broken",
+			"sudo pacman -S --needed --noconfirm vim", "pacman -S --needed --noconfirm vim",
+			"sudo pacman -S --needed --noconfirm git", "pacman -S --needed --noconfirm git",
+		}
+		if !slices.Equal(logged, want) {
+			t.Errorf("script ran\n%q\nwant\n%q", logged, want)
+		}
+	})
+
+	t.Run("single package", func(t *testing.T) {
+		packages := map[string][]string{"official_packages": {"broken"}}
+		logged, output, runErr := runScript(t, "arch", packages, nil, fakes)
+		assertFailed(t, runErr, output, "broken")
+		// A single package isn't retried, so a slow AUR build doesn't run twice.
+		if want := []string{"sudo pacman -S --needed --noconfirm broken", "pacman -S --needed --noconfirm broken"}; !slices.Equal(logged, want) {
+			t.Errorf("script ran %q, want %q", logged, want)
+		}
+	})
+}
+
+func TestIntegrationInstallScriptRunsWithSh(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
 	}
-	if !slices.Contains(logged, "pacman -S --noconfirm vim") {
-		t.Errorf("the package after the failed one wasn't installed; ran %q", logged)
+	// Debian and Ubuntu's sh is dash, and Alpine's is BusyBox ash. Neither has
+	// bash arrays, so `sh install.sh` must work without them.
+	var shell []string
+	if dash, err := exec.LookPath("dash"); err == nil {
+		shell = []string{dash}
+	} else if busybox, err := exec.LookPath("busybox"); err == nil {
+		shell = []string{busybox, "sh"}
+	} else {
+		t.Skip("no dash or busybox to run the script with")
+	}
+	packages := map[string][]string{
+		"official_packages": {"broken", "vim"},
+		"yay_packages":      {"visual-studio-code-bin"},
+		"flatpak_packages":  {"flathub\torg.mozilla.firefox"},
+		"snap_packages":     {"spotify", "core22"},
+	}
+	data := &domain.AutomationData{UserCronjobs: []domain.Cronjob{{Content: "0 * * * * echo hi\n", Type: "user"}}}
+	fakes := fakePackageTools("yay", "flatpak", "snap", "systemctl")
+	fakes["pacman"] = fakeLogger + `case " $* " in *" broken "*) exit 1 ;; esac` + "\n"
+	fakes["crontab"] = fakeCrontab
+
+	logged, output, runErr := runScriptWith(t, shell, "arch", packages, data, fakes)
+	assertFailed(t, runErr, output, "broken")
+	for _, want := range []string{
+		"pacman -S --needed --noconfirm vim",
+		"yay -S --needed --noconfirm visual-studio-code-bin",
+		"flatpak install --noninteractive flathub org.mozilla.firefox",
+		"snap install spotify core22",
+		"crontab 0 * * * * echo hi",
+	} {
+		if !slices.Contains(logged, want) {
+			t.Errorf("no %q in what the script ran: %q", want, logged)
+		}
+	}
+}
+
+// assertFailed checks that the script exited with 1 after listing exactly
+// names as the packages it couldn't install.
+func assertFailed(t *testing.T, runErr error, output string, names ...string) {
+	t.Helper()
+	var exitErr *exec.ExitError
+	if !errors.As(runErr, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Errorf("script exit error = %v, want exit status 1", runErr)
+	}
+	want := "These packages could not be installed:\n"
+	for _, name := range names {
+		want += "  " + name + "\n"
+	}
+	if !strings.HasSuffix(output, want) {
+		t.Errorf("output doesn't end with\n%s", want)
 	}
 }
 
@@ -464,7 +529,7 @@ func TestIntegrationInstallScriptNoOptionalManagersWhenNoneUsed(t *testing.T) {
 	if runErr != nil {
 		t.Fatalf("install script failed: %v", runErr)
 	}
-	want := []string{"sudo pacman -S --noconfirm vim", "pacman -S --noconfirm vim"}
+	want := []string{"sudo pacman -S --needed --noconfirm vim", "pacman -S --needed --noconfirm vim"}
 	if !slices.Equal(logged, want) {
 		t.Errorf("script ran %q, want only %q", logged, want)
 	}

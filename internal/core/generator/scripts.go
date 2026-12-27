@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
@@ -31,8 +32,7 @@ func GenerateInstallScript(baseDistro string, packages map[string][]string, auto
 	}()
 
 	var script strings.Builder
-	// No set -e: every step handles its own failure, so one can't stop the rest.
-	script.WriteString("#!/bin/bash\necho 'Starting package installation...'\n")
+	script.WriteString(scriptHeader)
 	writePackages(&script, baseDistro, packages)
 
 	if automationData != nil {
@@ -49,9 +49,36 @@ func GenerateInstallScript(baseDistro string, packages map[string][]string, auto
 		}
 	}
 
+	script.WriteString(failureSummary)
 	_, err = f.WriteString(script.String())
 	return err
 }
+
+// scriptHeader sets up the list of packages that didn't install, which
+// failureSummary prints. The script sticks to POSIX sh, so it also runs with
+// sh, and has no set -e: every step handles its own failure, so one can't stop
+// the rest.
+const scriptHeader = `#!/bin/bash
+echo 'Starting package installation...'
+
+# Packages that didn't install, one per line, printed at the end.
+failed=''
+add_failed() {
+  for name in "$@"; do
+    failed="$failed  $name
+"
+  done
+}
+`
+
+// failureSummary lists the packages that didn't install and exits with 1 if any.
+const failureSummary = `
+if [ -n "$failed" ]; then
+  echo 'These packages could not be installed:'
+  printf '%s' "$failed"
+  exit 1
+fi
+`
 
 // writePackages writes official packages first, since AUR packages may depend
 // on them, then AUR, Flatpak and Snap packages.
@@ -130,31 +157,31 @@ func officialInstallCmd(baseDistro string) string {
 
 func writeOfficial(script *strings.Builder, baseDistro, installCmd string, pkgs []string) {
 	fmt.Fprintf(script, "echo 'Installing packages with %s...'\n", installCmd)
-	for _, pkg := range pkgs {
-		if baseDistro == "nixos" {
-			pkg = "nixpkgs." + pkg
+	if baseDistro == "nixos" {
+		pkgs = slices.Clone(pkgs)
+		for i, pkg := range pkgs {
+			pkgs[i] = "nixpkgs." + pkg
 		}
-		fmt.Fprintf(script, "%s %s || true\n", installCmd, util.ShellQuote(pkg))
 	}
+	writeInstall(script, installCmd, pkgs)
 }
 
 func writeAUR(script *strings.Builder, pkgs []string) {
 	// yay is there by the time these install, so its own package is left out:
 	// another build of it would conflict with the one installed.
 	var install strings.Builder
-	for _, pkg := range pkgs {
-		if !isYay(pkg) {
-			fmt.Fprintf(&install, "yay -S --noconfirm %s || true\n", util.ShellQuote(pkg))
-		}
+	if names := slices.DeleteFunc(slices.Clone(pkgs), isYay); len(names) > 0 {
+		writeInstall(&install, domain.AURInstallCmd, names)
 	}
 	yay := manager{label: "AUR", command: "yay", pkg: "yay", setup: yaySetup}
 	var section strings.Builder
-	writeManagerSection(&section, yay, install.String())
+	writeManagerSection(&section, yay, install.String(), pkgs)
 
 	script.WriteString("echo 'Installing AUR packages...'\n")
 	// yay and makepkg refuse to run as root.
 	script.WriteString("if [ \"$(id -u)\" -eq 0 ]; then\n")
 	script.WriteString("  echo 'Skipped AUR packages: run this script as yourself, not with sudo, to install them.'\n")
+	fmt.Fprintf(script, "  add_failed %s\n", quoteAll(pkgs))
 	script.WriteString("else\n")
 	script.WriteString(indent(section.String()))
 	script.WriteString("fi\n")
@@ -178,24 +205,42 @@ const yaySetup = "if ! " + domain.ArchInstallCmd + ` yay; then
 fi
 `
 
+// writeFlatpak installs each remote's apps together, since one flatpak install
+// takes a single remote.
 func writeFlatpak(script *strings.Builder, installCmd string, pkgs []string) {
 	var install strings.Builder
-	for _, pkg := range pkgs {
-		fmt.Fprintf(&install, "sudo flatpak install --noninteractive %s || true\n", flatpakArgs(pkg))
+	var allApps []string
+	remotes, apps := groupByRemote(pkgs)
+	for _, remote := range remotes {
+		cmd := "sudo flatpak install --noninteractive"
+		if remote != "" {
+			cmd += " " + util.ShellQuote(remote)
+		}
+		writeInstall(&install, cmd, apps[remote])
+		allApps = append(allApps, apps[remote]...)
 	}
 	flatpak := manager{label: "Flatpak", command: "flatpak", pkg: "flatpak", setup: installCmd + " flatpak\n"}
 	script.WriteString("echo 'Installing Flatpak packages...'\n")
-	writeManagerSection(script, flatpak, install.String())
+	writeManagerSection(script, flatpak, install.String(), allApps)
 }
 
-// flatpakArgs splits a "remote<TAB>app" entry from flatpak list into quoted
-// install arguments. An entry without a remote installs from any remote.
-func flatpakArgs(entry string) string {
-	remote, app, found := strings.Cut(entry, "\t")
-	if !found {
-		return util.ShellQuote(entry)
+// groupByRemote splits "remote<TAB>app" entries from flatpak list by remote,
+// in the order the remotes first appear. Entries without a remote get "",
+// which installs from any remote.
+func groupByRemote(entries []string) ([]string, map[string][]string) {
+	var remotes []string
+	apps := make(map[string][]string)
+	for _, entry := range entries {
+		remote, app, found := strings.Cut(entry, "\t")
+		if !found {
+			remote, app = "", entry
+		}
+		if _, seen := apps[remote]; !seen {
+			remotes = append(remotes, remote)
+		}
+		apps[remote] = append(apps[remote], app)
 	}
-	return util.ShellQuote(remote) + " " + util.ShellQuote(app)
+	return remotes, apps
 }
 
 // writeSnap starts snapd before installing snaps, even when snap was already
@@ -205,16 +250,14 @@ func flatpakArgs(entry string) string {
 func writeSnap(script *strings.Builder, baseDistro, installCmd string, pkgs []string) {
 	var install strings.Builder
 	install.WriteString("sudo systemctl enable --now snapd.socket &&\n  sudo snap wait system seed.loaded\n")
-	for _, pkg := range pkgs {
-		fmt.Fprintf(&install, "sudo snap install %s || true\n", util.ShellQuote(pkg))
-	}
+	writeInstall(&install, "sudo snap install", pkgs)
 	snapdCmd := installCmd
 	if baseDistro == "arch" {
-		snapdCmd = "yay -S --noconfirm"
+		snapdCmd = domain.AURInstallCmd
 	}
 	snap := manager{label: "Snap", command: "snap", pkg: "snapd", setup: snapdCmd + " snapd\n"}
 	script.WriteString("echo 'Installing Snap packages...'\n")
-	writeManagerSection(script, snap, install.String())
+	writeManagerSection(script, snap, install.String(), pkgs)
 }
 
 // manager is a package manager the script installs first if it's missing.
@@ -226,20 +269,49 @@ type manager struct {
 }
 
 // writeManagerSection writes a section that sets up m when it's missing, then
-// skips the packages with a message if m still isn't there, or else runs
-// install, which may be empty.
-func writeManagerSection(script *strings.Builder, m manager, install string) {
+// skips names, adding them to the failed list, if m still isn't there, or else
+// runs install, which may be empty.
+func writeManagerSection(script *strings.Builder, m manager, install string, names []string) {
 	fmt.Fprintf(script, "if ! command -v %s >/dev/null; then\n", m.command)
 	fmt.Fprintf(script, "  echo '%s not found, installing %s...'\n", m.command, m.pkg)
 	script.WriteString(indent(m.setup))
 	script.WriteString("fi\n")
 	fmt.Fprintf(script, "if ! command -v %s >/dev/null; then\n", m.command)
 	fmt.Fprintf(script, "  echo 'Skipped %s packages: %s could not be installed.'\n", m.label, m.pkg)
+	fmt.Fprintf(script, "  add_failed %s\n", quoteAll(names))
 	if install != "" {
 		script.WriteString("else\n")
 		script.WriteString(indent(install))
 	}
 	script.WriteString("fi\n")
+}
+
+// writeInstall writes lines that install names with cmd in one go, then one at
+// a time if that fails, so one bad name doesn't block the rest. Names that
+// still fail go on the failed list. The names become the script's positional
+// parameters, the only list POSIX sh has.
+func writeInstall(script *strings.Builder, cmd string, names []string) {
+	if len(names) == 1 {
+		name := util.ShellQuote(names[0])
+		fmt.Fprintf(script, "%s %s || add_failed %s\n", cmd, name, name)
+		return
+	}
+	fmt.Fprintf(script, "set -- %s\n", quoteAll(names))
+	fmt.Fprintf(script, "if ! %s \"$@\"; then\n", cmd)
+	script.WriteString("  echo 'Installing them one at a time...'\n")
+	script.WriteString("  for pkg in \"$@\"; do\n")
+	fmt.Fprintf(script, "    %s \"$pkg\" || add_failed \"$pkg\"\n", cmd)
+	script.WriteString("  done\n")
+	script.WriteString("fi\n")
+}
+
+// quoteAll shell-quotes each name and joins them with spaces.
+func quoteAll(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = util.ShellQuote(name)
+	}
+	return strings.Join(quoted, " ")
 }
 
 // indent puts two spaces before each line of lines.
