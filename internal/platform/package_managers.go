@@ -6,6 +6,11 @@ import (
 	"strings"
 )
 
+// aptManual lists the Debian packages installed on purpose, not as dependencies.
+func aptManual() ([]string, error) {
+	return commandLines("apt-mark", "showmanual")
+}
+
 // pacmanNative lists the packages installed on purpose from the Arch repos.
 func pacmanNative() ([]string, error) {
 	return pacmanQuery("-Qqen")
@@ -40,6 +45,65 @@ func onlyWarnings(stderr string) bool {
 		}
 	}
 	return true
+}
+
+// dnfUserInstalled lists the RPM packages installed on purpose. With the
+// repos disabled, the query works offline and without root. -q keeps plugin
+// messages off stdout, such as RHEL's "Not root, Subscription Management
+// repositories not updated". dnf5 needs the "\n" in the format; dnf4 adds a
+// newline of its own, so every other line is blank there.
+func dnfUserInstalled() ([]string, error) {
+	return commandLines("dnf", "-q", "repoquery", "--userinstalled", "--disablerepo=*", "--qf", "%{name}\n")
+}
+
+// xbpsManual lists the Void packages installed on purpose.
+func xbpsManual() ([]string, error) {
+	out, err := commandOutput("xbps-query", "-m")
+	if err != nil {
+		return nil, err
+	}
+	return parseXbpsPackages(out), nil
+}
+
+// parseXbpsPackages turns xbps's name-version_revision lines into names.
+// Versions never contain a dash, so the name ends at the last one.
+func parseXbpsPackages(output string) []string {
+	var names []string
+	for _, line := range splitLines(output) {
+		if i := strings.LastIndex(line, "-"); i > 0 {
+			line = line[:i]
+		}
+		names = append(names, line)
+	}
+	return names
+}
+
+// nixProfile lists the packages in the user's Nix profile.
+func nixProfile() ([]string, error) {
+	out, err := commandOutput("nix-env", "-q")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, line := range splitLines(out) {
+		names = append(names, nixPackageName(line))
+	}
+	return names, nil
+}
+
+// nixPackageName drops the version from a Nix name-version. Like Nix, it takes
+// the version to start at the first dash followed by something not a letter.
+func nixPackageName(name string) string {
+	for i := 0; i+1 < len(name); i++ {
+		if name[i] == '-' && !isASCIILetter(name[i+1]) {
+			return name[:i]
+		}
+	}
+	return name
+}
+
+func isASCIILetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
 // flatpakApps lists Flatpak apps as "remote<TAB>app ID", the form the install

@@ -56,3 +56,34 @@ func TestOnlyWarnings(t *testing.T) {
 		}
 	}
 }
+
+func TestParseXbpsPackages(t *testing.T) {
+	got := parseXbpsPackages(readFixture(t, "xbps-query-m") + "no-version-here\nplain\n")
+	want := []string{
+		"base-files", "coreutils", "dash", "gawk", "grep", "run-parts", "sed", "tmux", "vim", "xbps",
+		"no-version", "plain",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parseXbpsPackages() =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestNixPackageName(t *testing.T) {
+	tests := map[string]string{
+		"bash-interactive-5.3p20":    "bash-interactive",
+		"iana-etc-20251215":          "iana-etc",
+		"openssh-10.6p2":             "openssh",
+		"python3.12-requests-2.31.0": "python3.12-requests",
+		"perl5.38.2-Moose-2.2206":    "perl5.38.2-Moose",
+		"nix-0.12pre12876":           "nix",
+		"hello":                      "hello",
+		"font-awesome":               "font-awesome",
+		"trailing-":                  "trailing-",
+		"name-_odd":                  "name",
+	}
+	for name, want := range tests {
+		if got := nixPackageName(name); got != want {
+			t.Errorf("nixPackageName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

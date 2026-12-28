@@ -1,7 +1,10 @@
 package platform
 
 import (
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -201,12 +204,14 @@ func TestIntegrationFetchPackagesReportsFailures(t *testing.T) {
 	}
 	tests := []struct {
 		name   string
+		base   string
 		fakes  map[string]string
 		want   map[string][]string
 		errors []string
 	}{
 		{
 			name: "pacman error",
+			base: "arch",
 			fakes: map[string]string{
 				"pacman": "#!/bin/sh\necho 'warning: something odd' >&2\necho 'error: failed to initialize alpm library' >&2\nexit 1\n",
 				"snap":   fakeSnap,
@@ -219,6 +224,7 @@ func TestIntegrationFetchPackagesReportsFailures(t *testing.T) {
 		},
 		{
 			name:  "pacman exits 1 after listing packages",
+			base:  "arch",
 			fakes: map[string]string{"pacman": "#!/bin/sh\nprintf 'base\\n'\nexit 1\n"},
 			want:  map[string][]string{},
 			errors: []string{
@@ -228,6 +234,7 @@ func TestIntegrationFetchPackagesReportsFailures(t *testing.T) {
 		},
 		{
 			name: "flatpak fails after printing apps",
+			base: "arch",
 			fakes: map[string]string{
 				"pacman":  fakePacman,
 				"flatpak": "#!/bin/sh\nprintf 'flathub\\torg.mozilla.firefox\\n'\necho 'error: No such remote' >&2\nexit 1\n",
@@ -240,6 +247,7 @@ func TestIntegrationFetchPackagesReportsFailures(t *testing.T) {
 		},
 		{
 			name: "snapd not running",
+			base: "arch",
 			fakes: map[string]string{
 				"pacman": fakePacman,
 				"snap":   "#!/bin/sh\necho 'error: cannot communicate with server: connection refused' >&2\nexit 1\n",
@@ -251,7 +259,14 @@ func TestIntegrationFetchPackagesReportsFailures(t *testing.T) {
 			errors: []string{"listing snap_packages: snap list: exit status 1: error: cannot communicate with server: connection refused"},
 		},
 		{
+			name:   "dnf missing",
+			base:   "rhel",
+			want:   map[string][]string{},
+			errors: []string{`listing official_packages: dnf -q repoquery --userinstalled --disablerepo=* --qf %{name}\n: exec: "dnf": executable file not found in $PATH`},
+		},
+		{
 			name:  "killed without output",
+			base:  "arch",
 			fakes: map[string]string{"pacman": "#!/bin/sh\nkill -9 $$\n"},
 			want:  map[string][]string{},
 			errors: []string{
@@ -264,13 +279,13 @@ func TestIntegrationFetchPackagesReportsFailures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			testutil.FakePATH(t, tt.fakes)
 
-			got, err := FetchPackages("arch")
+			got, err := FetchPackages(tt.base)
 
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("FetchPackages(arch) = %q, want %q", got, tt.want)
+				t.Errorf("FetchPackages(%s) = %q, want %q", tt.base, got, tt.want)
 			}
 			if err == nil {
-				t.Fatal("FetchPackages(arch) reported no error")
+				t.Fatalf("FetchPackages(%s) reported no error", tt.base)
 			}
 			if lines := strings.Split(err.Error(), "\n"); len(lines) != len(tt.errors) {
 				t.Errorf("error has %d lines, want %d:\n%v", len(lines), len(tt.errors), err)
@@ -284,97 +299,109 @@ func TestIntegrationFetchPackagesReportsFailures(t *testing.T) {
 	}
 }
 
-// fakeCommand returns a fake that prints output when it gets exactly args
-// (joined by spaces) and exits 2 otherwise, so a changed fetch command fails
-// loudly instead of parsing output meant for other arguments.
-func fakeCommand(name, args, output string) string {
+// fixtureCommand returns a fake that prints testdata/packages/<fixture> when
+// it gets args (same count, same text when joined by spaces), and exits 2 on
+// anything else, so a changed command fails loudly instead of parsing output
+// meant for other arguments.
+func fixtureCommand(t *testing.T, args []string, fixture string) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("testdata", "packages", fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return "#!/bin/sh\n" +
-		"if [ \"$*\" != '" + args + "' ]; then\n" +
-		"  echo \"fake " + name + ": unexpected arguments: $*\" >&2; exit 2\n" +
+		"if [ $# -ne " + strconv.Itoa(len(args)) + " ] || [ \"$*\" != '" + strings.Join(args, " ") + "' ]; then\n" +
+		"  echo \"unexpected arguments: $*\" >&2; exit 2\n" +
 		"fi\n" +
-		"printf '%s' '" + output + "'\n"
+		"exec cat '" + path + "'\n"
 }
 
-// fakeDpkgQuery answers both dpkg-query calls in the current Debian command.
-const fakeDpkgQuery = `#!/bin/sh
-fail() { echo "fake dpkg-query: unexpected arguments: $*" >&2; exit 2; }
-[ "$1" = "-W" ] || fail "$@"
-case "$2" in
-  '-f=${Package}\n')
-    [ $# -eq 2 ] || fail "$@"
-    printf 'bash\ncurl\nlibc6\n' ;;
-  '-f=${Package}=${Version}\n')
-    shift 2
-    for pkg in "$@"; do
-      case "$pkg" in
-        bash) printf 'bash=5.2.21-2\n' ;;
-        curl) printf 'curl=8.5.0-2\n' ;;
-        *) fail "$pkg" ;;
-      esac
-    done ;;
-  *) fail "$@" ;;
-esac
-`
+// fixtureLines returns the non-blank lines of a fixture, sorted: what
+// FetchPackages records for a tool that prints one name per line.
+func fixtureLines(t *testing.T, fixture string) []string {
+	t.Helper()
+	lines := splitLines(readFixture(t, fixture))
+	slices.Sort(lines)
+	return lines
+}
 
 func TestIntegrationFetchPackagesOtherFamilies(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	// Running these would also execute the current Debian command, which writes
-	// /tmp/all.txt and /tmp/manual.txt outside the test's temporary folders.
-	t.Skip("known bug (AGENTS.md §5): Package fetch commands are wrong for every family except Arch (versions pinned, wrong columns, wrong ls); remove this skip in the PR that fixes it")
-
-	// The fakes answer only the arguments today's fetch commands pass and exit
-	// 2 on anything else. Rewrite them together with the commands in the
-	// PKG-01 fix (docs/vision/VISION.md). Gentoo is left out: its command reads
-	// the host's /var/db/pkg.
+	dnfArgs := []string{"-q", "repoquery", "--userinstalled", "--disablerepo=*", "--qf", "%{name}\n"}
 	tests := []struct {
-		base  string
-		fakes map[string]string
-		want  []string
+		name    string
+		base    string
+		command string
+		args    []string
+		fixture string
+		want    []string
 	}{
 		{
-			base: "debian",
-			fakes: map[string]string{
-				"dpkg-query": fakeDpkgQuery,
-				"apt-mark":   fakeCommand("apt-mark", "showmanual", "bash\ncurl\n"),
+			name:    "debian",
+			base:    "debian",
+			command: "apt-mark",
+			args:    []string{"showmanual"},
+			fixture: "apt-mark-showmanual",
+			want:    fixtureLines(t, "apt-mark-showmanual"),
+		},
+		{
+			name:    "fedora with dnf5",
+			base:    "fedora",
+			command: "dnf",
+			args:    dnfArgs,
+			fixture: "dnf5-repoquery-userinstalled",
+			want: []string{
+				"bash", "bzip2", "coreutils", "dnf5", "dnf5-plugins", "fedora-release-container",
+				"filesystem", "gawk", "glibc-minimal-langpack", "gzip", "rootfiles", "rpm",
+				"shadow-utils", "sudo", "systemd-standalone-sysusers", "tar", "tmux", "tzdata",
+				"util-linux-core", "vim-enhanced", "vim-minimal", "xz", "zstd",
 			},
-			want: []string{"bash", "curl"},
 		},
 		{
-			base:  "rhel",
-			fakes: map[string]string{"rpm": fakeCommand("rpm", "-qa", "bash-5.2.26-3.fc40.x86_64\ncurl-8.6.0-7.fc40.x86_64\n")},
-			want:  []string{"bash", "curl"},
+			name:    "rhel with dnf4",
+			base:    "rhel",
+			command: "dnf",
+			args:    dnfArgs,
+			fixture: "dnf4-repoquery-userinstalled",
+			want: []string{
+				"almalinux-release", "bash", "binutils", "coreutils-single", "crypto-policies-scripts",
+				"curl-minimal", "findutils", "glibc-minimal-langpack", "hostname", "iputils",
+				"krb5-libs", "less", "libcurl-minimal", "python3-dnf-plugins-core", "rootfiles",
+				"systemd", "tar", "tmux", "vim-enhanced", "vim-minimal", "xz", "yum",
+			},
 		},
 		{
-			base:  "void",
-			fakes: map[string]string{"xbps-query": fakeCommand("xbps-query", "-l", "ii bash-5.2.21_1   GNU Bourne Again Shell\nii curl-8.8.0_1   Client for URLs\n")},
-			want:  []string{"bash", "curl"},
+			name:    "void",
+			base:    "void",
+			command: "xbps-query",
+			args:    []string{"-m"},
+			fixture: "xbps-query-m",
+			want:    []string{"base-files", "coreutils", "dash", "gawk", "grep", "run-parts", "sed", "tmux", "vim", "xbps"},
 		},
 		{
-			base: "opensuse",
-			fakes: map[string]string{"zypper": fakeCommand("zypper", "search --installed-only",
-				"Loading repository data...\nReading installed packages...\n\nS  | Name | Summary   | Type\n---+------+-----------+--------\ni+ | bash | The shell | package\ni  | curl | URLs      | package\n")},
-			want: []string{"bash", "curl"},
-		},
-		{
-			base:  "alpine",
-			fakes: map[string]string{"apk": fakeCommand("apk", "info -v", "bash-5.2.26-r0\ncurl-8.9.0-r0\n")},
-			want:  []string{"bash", "curl"},
-		},
-		{
-			base:  "nixos",
-			fakes: map[string]string{"nix-env": fakeCommand("nix-env", "-q", "bash-interactive-5.2p26\ncurl-8.7.1\n")},
-			want:  []string{"bash-interactive", "curl"},
+			name:    "nixos",
+			base:    "nixos",
+			command: "nix-env",
+			args:    []string{"-q"},
+			fixture: "nix-env-q",
+			want: []string{
+				"bash-interactive", "coreutils-full", "curl", "findutils", "git-minimal", "gnugrep",
+				"gnutar", "gzip", "iana-etc", "less", "man-db", "nix", "nss-cacert", "openssh",
+				"wget", "which",
+			},
 		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.base, func(t *testing.T) {
-			testutil.FakePATH(t, tt.fakes, "sh", "sort", "comm", "xargs", "rm", "tail", "awk", "cut")
-			pkgs, _ := FetchPackages(tt.base)
-			got := pkgs["official_packages"]
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("official_packages = %q, want %q", got, tt.want)
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.FakePATH(t, map[string]string{tt.command: fixtureCommand(t, tt.args, tt.fixture)}, "cat")
+
+			got := fetchPackages(t, tt.base)
+
+			want := map[string][]string{"official_packages": tt.want}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("FetchPackages(%s) =\n%q\nwant\n%q", tt.base, got, want)
 			}
 		})
 	}

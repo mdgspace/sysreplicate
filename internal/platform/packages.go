@@ -53,19 +53,19 @@ func FetchPackages(baseDistro string) (map[string][]string, error) {
 func nativeListers(baseDistro string) map[string]lister {
 	switch baseDistro {
 	case "debian":
-		return map[string]lister{"official_packages": shellLister(domain.DebianFetchCmd)}
+		return map[string]lister{"official_packages": aptManual}
 	case "arch":
 		return map[string]lister{"official_packages": pacmanNative, "yay_packages": pacmanForeign}
 	case "rhel", "fedora":
-		return map[string]lister{"official_packages": shellLister(domain.RhelFetchCmd)}
+		return map[string]lister{"official_packages": dnfUserInstalled}
 	case "void":
-		return map[string]lister{"official_packages": shellLister(domain.VoidFetchCmd)}
+		return map[string]lister{"official_packages": xbpsManual}
 	case "opensuse":
 		return map[string]lister{"official_packages": shellLister(domain.OpenSUSEFetchCmd)}
 	case "alpine":
 		return map[string]lister{"official_packages": shellLister(domain.AlpineFetchCmd)}
 	case "nixos":
-		return map[string]lister{"official_packages": shellLister(domain.NixOSFetchCmd)}
+		return map[string]lister{"official_packages": nixProfile}
 	case "gentoo":
 		return map[string]lister{"official_packages": shellLister(domain.GentooFetchCmd)}
 	}
@@ -87,7 +87,8 @@ func commandOutput(name string, args ...string) (string, error) {
 	if err == nil {
 		return string(out), nil
 	}
-	command := strings.Join(append([]string{name}, args...), " ")
+	// dnf's format holds a newline; keep the message on one line.
+	command := strings.ReplaceAll(strings.Join(append([]string{name}, args...), " "), "\n", `\n`)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		if msg := lastLine(string(exitErr.Stderr)); msg != "" {

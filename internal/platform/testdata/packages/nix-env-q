@@ -1,0 +1,16 @@
+bash-interactive-5.3p20
+coreutils-full-9.12
+curl-8.23.0
+findutils-4.11.0
+git-minimal-2.56.1
+gnugrep-3.12
+gnutar-1.35
+gzip-1.15
+iana-etc-20251215
+less-710
+man-db-2.13.1
+nix-2.36.1
+nss-cacert-3.131.1
+openssh-10.6p2
+wget-1.25.0
+which-2.25
