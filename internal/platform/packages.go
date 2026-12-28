@@ -8,14 +8,13 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-
-	"github.com/mdgspace/sysreplicate/internal/domain"
 )
 
 // lister returns the names of one source's packages.
 type lister func() ([]string, error)
 
-// FetchPackages lists the installed packages for the given base distro, plus
+// FetchPackages lists, by name, the packages the user chose on a system of
+// the given base distro, leaving out the ones installed as dependencies, plus
 // Flatpak apps and snaps when those tools are installed. A source with no
 // packages is left out. The error describes every source that couldn't be
 // listed; the map still holds the ones that could.
@@ -61,20 +60,15 @@ func nativeListers(baseDistro string) map[string]lister {
 	case "void":
 		return map[string]lister{"official_packages": xbpsManual}
 	case "opensuse":
-		return map[string]lister{"official_packages": shellLister(domain.OpenSUSEFetchCmd)}
+		return map[string]lister{"official_packages": zypperUserInstalled}
 	case "alpine":
-		return map[string]lister{"official_packages": shellLister(domain.AlpineFetchCmd)}
+		return map[string]lister{"official_packages": apkWorld}
 	case "nixos":
 		return map[string]lister{"official_packages": nixProfile}
 	case "gentoo":
-		return map[string]lister{"official_packages": shellLister(domain.GentooFetchCmd)}
+		return map[string]lister{"official_packages": portageWorld}
 	}
 	return nil
-}
-
-// shellLister runs a fixed fetch command from internal/domain with sh.
-func shellLister(cmd string) lister {
-	return func() ([]string, error) { return commandLines("sh", "-c", cmd) }
 }
 
 // commandOutput runs a command and returns what it printed on stdout. Stderr

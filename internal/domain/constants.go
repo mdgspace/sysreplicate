@@ -23,9 +23,10 @@ const (
 	GentooInstallCmd   = "sudo emerge -q"
 	AURInstallCmd      = "yay -S --needed --noconfirm"
 
-	OpenSUSEFetchCmd = "zypper search --installed-only | tail -n +3 | awk '{print $2}'"
-	AlpineFetchCmd   = "apk info -v"
-	GentooFetchCmd   = "ls /var/db/pkg/*/* | xargs -n1 basename"
+	// Where openSUSE, Alpine and Gentoo record the packages the user chose.
+	ZyppAutoInstalledPath = "/var/lib/zypp/AutoInstalled"
+	ApkWorldPath          = "/etc/apk/world"
+	PortageWorldPath      = "/var/lib/portage/world"
 )
 
 var DotfilePaths = []string{

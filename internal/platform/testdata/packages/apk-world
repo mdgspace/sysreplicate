@@ -1,0 +1,9 @@
+alpine-baselayout
+alpine-keys
+alpine-release
+apk-tools
+busybox
+curl>8
+musl-utils
+tmux
+vim

@@ -406,3 +406,122 @@ func TestIntegrationFetchPackagesOtherFamilies(t *testing.T) {
 		})
 	}
 }
+
+// setFile points a file seam at path for one test.
+func setFile(t *testing.T, seam *string, path string) {
+	t.Helper()
+	saved := *seam
+	*seam = path
+	t.Cleanup(func() { *seam = saved })
+}
+
+// setFixtureFile points a file seam at testdata/packages/<fixture>.
+func setFixtureFile(t *testing.T, seam *string, fixture string) {
+	t.Helper()
+	setFile(t, seam, filepath.Join("testdata", "packages", fixture))
+}
+
+func TestIntegrationFetchPackagesFromPackageRecords(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	rpmNames := func(t *testing.T) map[string]string {
+		return map[string]string{"rpm": fixtureCommand(t, []string{"-qa", "--qf", "%{NAME}\n"}, "rpm-qa-name")}
+	}
+
+	t.Run("opensuse", func(t *testing.T) {
+		testutil.FakePATH(t, rpmNames(t), "cat")
+		setFixtureFile(t, &zyppAutoInstalledFile, "zypp-AutoInstalled")
+
+		got := fetchPackages(t, "opensuse")["official_packages"]
+
+		want := []string{
+			"aaa_base", "bash", "ca-certificates", "ca-certificates-mozilla", "coreutils",
+			"cracklib-dict-small", "curl", "filesystem", "glibc", "glibc-locale-base", "gzip",
+			"libcurl-mini4", "lsb-release", "netcfg", "openSUSE-build-key", "openSUSE-release",
+			"openSUSE-release-appliance-docker", "openssl", "patterns-base-fips",
+			"patterns-base-minimal_base", "procps", "shadow", "system-user-nobody", "tar",
+			"timezone", "tmux", "vim", "zypp-excludedocs", "zypp-no-recommends", "zypper",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("official_packages =\n%q\nwant\n%q", got, want)
+		}
+	})
+
+	t.Run("opensuse without AutoInstalled", func(t *testing.T) {
+		testutil.FakePATH(t, rpmNames(t), "cat")
+		setFixtureFile(t, &zyppAutoInstalledFile, "missing")
+
+		got := fetchPackages(t, "opensuse")["official_packages"]
+
+		want := slices.DeleteFunc(slices.Compact(fixtureLines(t, "rpm-qa-name")), func(name string) bool {
+			return name == "gpg-pubkey"
+		})
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("official_packages =\n%q\nwant every package but gpg-pubkey:\n%q", got, want)
+		}
+	})
+
+	t.Run("alpine", func(t *testing.T) {
+		testutil.FakePATH(t, nil)
+		setFixtureFile(t, &apkWorldFile, "apk-world")
+
+		got := fetchPackages(t, "alpine")["official_packages"]
+
+		want := []string{"alpine-baselayout", "alpine-keys", "alpine-release", "apk-tools", "busybox", "curl", "musl-utils", "tmux", "vim"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("official_packages = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("gentoo", func(t *testing.T) {
+		testutil.FakePATH(t, nil)
+		setFixtureFile(t, &portageWorldFile, "portage-world")
+
+		got := fetchPackages(t, "gentoo")["official_packages"]
+
+		want := []string{
+			"app-editors/vim", "app-misc/neofetch", "app-shells/zsh", "dev-lang/python",
+			"dev-vcs/git", "sys-kernel/gentoo-sources", "www-client/firefox-bin", "x11-terms/alacritty",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("official_packages = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("unreadable records", func(t *testing.T) {
+		dir := t.TempDir()
+		tests := []struct {
+			base  string
+			setup func(t *testing.T)
+			want  string
+		}{
+			{"opensuse", func(t *testing.T) {
+				testutil.FakePATH(t, rpmNames(t), "cat")
+				setFile(t, &zyppAutoInstalledFile, dir)
+			}, "listing official_packages: read " + dir + ": is a directory"},
+			{"alpine", func(t *testing.T) {
+				testutil.FakePATH(t, nil)
+				setFile(t, &apkWorldFile, filepath.Join(dir, "world"))
+			}, "listing official_packages: open " + filepath.Join(dir, "world") + ": no such file or directory"},
+			{"gentoo", func(t *testing.T) {
+				testutil.FakePATH(t, nil)
+				setFile(t, &portageWorldFile, filepath.Join(dir, "world"))
+			}, "listing official_packages: open " + filepath.Join(dir, "world") + ": no such file or directory"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.base, func(t *testing.T) {
+				tt.setup(t)
+
+				got, err := FetchPackages(tt.base)
+
+				if len(got) != 0 {
+					t.Errorf("FetchPackages(%s) = %q, want nothing", tt.base, got)
+				}
+				if err == nil || err.Error() != tt.want {
+					t.Errorf("error = %v, want %q", err, tt.want)
+				}
+			})
+		}
+	})
+}

@@ -87,3 +87,15 @@ func TestNixPackageName(t *testing.T) {
 		}
 	}
 }
+
+func TestParseApkWorld(t *testing.T) {
+	extra := "!banned bar@testing baz=1.2-r0 qux~1.2 so:libc.musl-x86_64.so.1 =1.0\n"
+	got := parseApkWorld(readFixture(t, "apk-world") + extra)
+	want := []string{
+		"alpine-baselayout", "alpine-keys", "alpine-release", "apk-tools", "busybox", "curl", "musl-utils", "tmux", "vim",
+		"bar", "baz", "qux", "so:libc.musl-x86_64.so.1",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parseApkWorld() =\n%q\nwant\n%q", got, want)
+	}
+}
