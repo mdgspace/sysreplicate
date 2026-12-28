@@ -3,6 +3,7 @@ package backup
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -71,8 +72,8 @@ func fixtureAutomation() *domain.AutomationData {
 var fakePackageManagers = map[string]string{
 	"pacman": `#!/bin/sh
 case "$1" in
-  -Qen) printf 'base 3-2\nvim 9.1.0-1\n' ;;
-  -Qem) printf 'visual-studio-code-bin 1.92.0-1\n' ;;
+  -Qqen) printf 'base\nvim\n' ;;
+  -Qqem) printf 'visual-studio-code-bin\n' ;;
 esac
 `,
 	"flatpak": "#!/bin/sh\nprintf 'flathub\\torg.mozilla.firefox\\n'\n",
@@ -134,7 +135,7 @@ func setupBackupHost(t *testing.T) string {
 	home := testutil.FakeHome(t)
 	testutil.WorkDir(t)
 	t.Setenv("USER", "alice")
-	testutil.FakePATH(t, fakePackageManagers, "sh", "cut", "awk", "true")
+	testutil.FakePATH(t, fakePackageManagers)
 	stubHostSteps(t, fixtureAutomation())
 	writeFixtureHome(t, home)
 	return home
@@ -312,6 +313,66 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 			}
 		}
 	})
+}
+
+// captureStdout returns what fn printed on stdout. fn must not call t methods,
+// since their output would be captured too.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "stdout")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdout
+	os.Stdout = f
+	func() {
+		defer func() { os.Stdout = saved }()
+		fn()
+	}()
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return testutil.ReadFile(t, path)
+}
+
+func TestIntegrationUnifiedBackupWarnsAboutMissingPackageLists(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	setupBackupHost(t)
+	fakes := maps.Clone(fakePackageManagers)
+	fakes["pacman"] = "#!/bin/sh\necho 'error: failed to initialize alpm library' >&2\nexit 1\n"
+	testutil.FakePATH(t, fakes)
+
+	var err error
+	stdout := captureStdout(t, func() {
+		err = NewUnifiedBackupManager().CreateUnifiedBackup(customKeyPaths, passphrase)
+	})
+	if err != nil {
+		t.Fatalf("CreateUnifiedBackup: %v", err)
+	}
+
+	for _, want := range []string{
+		"Warning: listing official_packages: pacman -Qqen: exit status 1: error: failed to initialize alpm library\n",
+		"Warning: listing yay_packages: pacman -Qqem: exit status 1: error: failed to initialize alpm library\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout doesn't contain %q:\n%s", want, stdout)
+		}
+	}
+	var data UnifiedBackupData
+	jsonBody := testutil.TarEntryMap(t, onlyFile(t, "dist/unified-backup-*.tar.gz"))["unified_backup.json"].Body
+	if err := json.Unmarshal([]byte(jsonBody), &data); err != nil {
+		t.Fatalf("unified_backup.json doesn't parse: %v", err)
+	}
+	want := map[string][]string{
+		"flatpak_packages": wantPackages["flatpak_packages"],
+		"snap_packages":    wantPackages["snap_packages"],
+	}
+	if !reflect.DeepEqual(data.Packages, want) {
+		t.Errorf("packages = %q, want %q", data.Packages, want)
+	}
 }
 
 func TestIntegrationRestoreRejectsTamperedBackup(t *testing.T) {

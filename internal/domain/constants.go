@@ -23,21 +23,10 @@ const (
 	GentooInstallCmd   = "sudo emerge -q"
 	AURInstallCmd      = "yay -S --needed --noconfirm"
 
-	DebianFetchCmd = `dpkg-query -W -f='${Package}\n' | sort > /tmp/all.txt
-apt-mark showmanual | sort > /tmp/manual.txt
-comm -12 /tmp/all.txt /tmp/manual.txt | xargs -r dpkg-query -W -f='${Package}=${Version}\n'
-rm /tmp/all.txt /tmp/manual.txt`
-	ArchOfficialFetchCmd = `pacman -Qen | cut -d' ' -f1`
-	ArchYayFetchCmd      = `pacman -Qem | cut -d' ' -f1`
-	RhelFetchCmd         = "rpm -qa"
-	VoidFetchCmd         = "xbps-query -l"
-	OpenSUSEFetchCmd     = "zypper search --installed-only | tail -n +3 | awk '{print $2}'"
-	AlpineFetchCmd       = "apk info -v"
-	NixOSFetchCmd        = "nix-env -q"
-	GentooFetchCmd       = "ls /var/db/pkg/*/* | xargs -n1 basename"
-
-	FlatpakFetchCmd = "flatpak list --app --columns=origin,application"
-	SnapFetchCmd    = "snap list | awk 'NR>1 {print $1}'"
+	// Where openSUSE, Alpine and Gentoo record the packages the user chose.
+	ZyppAutoInstalledPath = "/var/lib/zypp/AutoInstalled"
+	ApkWorldPath          = "/etc/apk/world"
+	PortageWorldPath      = "/var/lib/portage/world"
 )
 
 var DotfilePaths = []string{

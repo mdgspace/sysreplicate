@@ -1,0 +1,7 @@
+Name               Version          Rev    Tracking         Publisher     Notes
+bare               1.0              5      latest/stable    canonical✓    base
+code               fee1edb8         166    latest/stable    vscode✓       classic
+core22             20240111         1122   latest/stable    canonical✓    base
+firefox            129.0-2          4650   latest/stable/…  mozilla✓      -
+gtk-common-themes  0.1-81-g442e511  1535   latest/stable    canonical✓    -
+snapd              2.63             21759  latest/stable    canonical✓    snapd

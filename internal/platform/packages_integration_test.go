@@ -1,19 +1,23 @@
 package platform
 
 import (
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mdgspace/sysreplicate/internal/testutil"
 )
 
 // Fake package managers. Each prints what the real tool prints for the
-// arguments the fetch commands in internal/domain/constants.go pass.
+// arguments FetchPackages passes, and exits 2 on anything else.
 const (
 	fakePacman = `#!/bin/sh
 case "$1" in
-  -Qen) printf 'base 3-2\nlinux 6.10.3.arch1-1\nvim 9.1.0-1\n' ;;
-  -Qem) printf 'yay-bin 12.3.5-1\nvisual-studio-code-bin 1.92.0-1\n' ;;
+  -Qqen) printf 'base\nlinux\nvim\n' ;;
+  -Qqem) printf 'yay-bin\nvisual-studio-code-bin\n' ;;
   *) echo "fake pacman: unexpected arguments: $*" >&2; exit 2 ;;
 esac
 `
@@ -31,10 +35,26 @@ printf 'Name      Version    Rev    Tracking       Publisher   Notes\n'
 printf 'core22    20240111   1122   latest/stable  canonical   base\n'
 printf 'firefox   129.0      4650   latest/stable  mozilla     -\n'
 `
+	// pacmanWithoutForeign has no AUR packages: like the real pacman, it exits
+	// 1 without listing anything when a query matches nothing.
+	pacmanWithoutForeign = `#!/bin/sh
+case "$1" in
+  -Qqen) printf 'base\n\nvim\n' ;;
+  -Qqem) exit 1 ;;
+  *) exit 2 ;;
+esac
+`
 )
 
-// Real tools the fetch command pipelines use. Everything else on PATH is fake.
-var pipelineTools = []string{"sh", "cut", "awk"}
+// fetchPackages calls FetchPackages and fails the test if it reports an error.
+func fetchPackages(t *testing.T, baseDistro string) map[string][]string {
+	t.Helper()
+	got, err := FetchPackages(baseDistro)
+	if err != nil {
+		t.Fatalf("FetchPackages(%s) error: %v", baseDistro, err)
+	}
+	return got
+}
 
 func TestIntegrationFetchPackagesArch(t *testing.T) {
 	if testing.Short() {
@@ -44,14 +64,14 @@ func TestIntegrationFetchPackagesArch(t *testing.T) {
 		"pacman":  fakePacman,
 		"flatpak": fakeFlatpak,
 		"snap":    fakeSnap,
-	}, pipelineTools...)
+	})
 
-	got := FetchPackages("arch")
+	got := fetchPackages(t, "arch")
 
 	want := map[string][]string{
 		"official_packages": {"base", "linux", "vim"},
-		"yay_packages":      {"yay-bin", "visual-studio-code-bin"},
-		"flatpak_packages":  {"flathub\torg.mozilla.firefox", "flathub\tcom.spotify.Client"},
+		"yay_packages":      {"visual-studio-code-bin", "yay-bin"},
+		"flatpak_packages":  {"flathub\tcom.spotify.Client", "flathub\torg.mozilla.firefox"},
 		"snap_packages":     {"core22", "firefox"},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -66,12 +86,13 @@ func TestIntegrationFetchPackagesUnknownFamily(t *testing.T) {
 	testutil.FakePATH(t, map[string]string{
 		"flatpak": fakeFlatpak,
 		"snap":    fakeSnap,
-	}, pipelineTools...)
+	})
 
-	got := FetchPackages("unknown")
+	got, err := FetchPackages("unknown")
 
-	// Documented in AGENTS.md §4.4: official_packages is missing for unknown
-	// families, while Flatpak and Snap are still listed.
+	if err == nil || !strings.Contains(err.Error(), `unsupported distro family "unknown"`) {
+		t.Errorf("error = %v, want one about the unsupported family", err)
+	}
 	if _, ok := got["official_packages"]; ok {
 		t.Errorf("official_packages present for an unknown family: %q", got["official_packages"])
 	}
@@ -87,9 +108,9 @@ func TestIntegrationFetchPackagesWithoutFlatpakOrSnap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	testutil.FakePATH(t, map[string]string{"pacman": fakePacman}, pipelineTools...)
+	testutil.FakePATH(t, map[string]string{"pacman": fakePacman})
 
-	got := FetchPackages("arch")
+	got := fetchPackages(t, "arch")
 
 	for _, key := range []string{"flatpak_packages", "snap_packages"} {
 		if pkgs, ok := got[key]; ok {
@@ -105,20 +126,14 @@ func TestIntegrationFetchPackagesLeavesOutEmptyLists(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	// No AUR packages, and Flatpak without apps.
-	const pacmanWithoutForeign = `#!/bin/sh
-case "$1" in
-  -Qen) printf 'base 3-2\n\nvim 9.1.0-1\n' ;;
-  -Qem) ;;
-  *) exit 2 ;;
-esac
-`
+	// Flatpak without apps, and snap without snaps, which prints a note on stderr.
 	testutil.FakePATH(t, map[string]string{
 		"pacman":  pacmanWithoutForeign,
 		"flatpak": "#!/bin/sh\n",
-	}, pipelineTools...)
+		"snap":    "#!/bin/sh\necho \"No snaps are installed yet. Try 'snap install hello-world'.\" >&2\n",
+	})
 
-	got := FetchPackages("arch")
+	got := fetchPackages(t, "arch")
 
 	want := map[string][]string{"official_packages": {"base", "vim"}}
 	if !reflect.DeepEqual(got, want) {
@@ -126,158 +141,387 @@ esac
 	}
 }
 
+func TestIntegrationFetchPackagesSortsAndDropsDuplicates(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	const pacmanUnsorted = "#!/bin/sh\n[ \"$1\" = -Qqen ] && printf 'vim\\nbase\\nvim\\n'\n"
+	testutil.FakePATH(t, map[string]string{"pacman": pacmanUnsorted})
+
+	got := fetchPackages(t, "arch")
+
+	if want := []string{"base", "vim"}; !reflect.DeepEqual(got["official_packages"], want) {
+		t.Errorf("official_packages = %q, want %q", got["official_packages"], want)
+	}
+}
+
 func TestIntegrationFetchPackagesIgnoresErrorOutput(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip("known bug (AGENTS.md §5): FetchPackages records error output as package names: it uses CombinedOutput, and the sh -c pipelines have no pipefail, so with pacman missing the command still exits 0 and sh: 1: pacman: not found becomes a package; remove this skip in the PR that fixes it")
 
-	t.Run("warning on stderr", func(t *testing.T) {
+	t.Run("warnings on stderr", func(t *testing.T) {
+		// pacman translates its messages; this one is German unless LC_ALL=C.
 		const noisyPacman = `#!/bin/sh
-echo "warning: database file for 'extra' does not exist" >&2
+if [ "$LC_ALL" = C ]; then level=warning; else level=Warnung; fi
+echo "$level: config file /etc/pacman.conf, line 9: directive 'Foo' in section 'options' not recognized." >&2
 case "$1" in
-  -Qen) printf 'base 3-2\n' ;;
-  -Qem) ;;
+  -Qqen) printf 'base\n' ;;
+  -Qqem) exit 1 ;;
   *) echo "fake pacman: unexpected arguments: $*" >&2; exit 2 ;;
 esac
 `
-		testutil.FakePATH(t, map[string]string{"pacman": noisyPacman}, pipelineTools...)
+		t.Setenv("LC_ALL", "de_DE.UTF-8")
+		testutil.FakePATH(t, map[string]string{"pacman": noisyPacman})
 
-		got := FetchPackages("arch")
+		got := fetchPackages(t, "arch")
 
-		if want := []string{"base"}; !reflect.DeepEqual(got["official_packages"], want) {
-			t.Errorf("official_packages = %q, want %q", got["official_packages"], want)
-		}
-		if pkgs := nonEmpty(got["yay_packages"]); len(pkgs) > 0 {
-			t.Errorf("yay_packages = %q, want no packages", pkgs)
-		}
-	})
-
-	t.Run("snap without snaps", func(t *testing.T) {
-		// snap list prints this on stderr, and exits 0, when no snap is installed.
-		const emptySnap = "#!/bin/sh\necho \"No snaps are installed yet. Try 'snap install hello-world'.\" >&2\n"
-		testutil.FakePATH(t, map[string]string{"pacman": fakePacman, "snap": emptySnap}, pipelineTools...)
-
-		if pkgs, ok := FetchPackages("arch")["snap_packages"]; ok {
-			t.Errorf("snap_packages = %q with no snaps installed, want it absent", pkgs)
+		want := map[string][]string{"official_packages": {"base"}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("FetchPackages(arch) = %q, want %q", got, want)
 		}
 	})
 
 	t.Run("pacman missing", func(t *testing.T) {
-		testutil.FakePATH(t, nil, pipelineTools...)
+		testutil.FakePATH(t, nil)
 
-		got := FetchPackages("arch")
+		got, err := FetchPackages("arch")
 
-		for _, key := range []string{"official_packages", "yay_packages"} {
-			if pkgs := nonEmpty(got[key]); len(pkgs) > 0 {
-				t.Errorf("%s = %q without pacman, want no packages", key, pkgs)
+		if len(got) != 0 {
+			t.Errorf("FetchPackages(arch) = %q without pacman, want nothing", got)
+		}
+		for _, want := range []string{"listing official_packages: pacman -Qqen: ", "listing yay_packages: pacman -Qqem: ", "executable file not found"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %v, want it to contain %q", err, want)
 			}
 		}
 	})
 }
 
-// nonEmpty drops empty names, so checks don't depend on how an empty list is stored.
-func nonEmpty(pkgs []string) []string {
-	var names []string
-	for _, pkg := range pkgs {
-		if pkg != "" {
-			names = append(names, pkg)
-		}
+func TestIntegrationFetchPackagesReportsFailures(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
 	}
-	return names
+	tests := []struct {
+		name   string
+		base   string
+		fakes  map[string]string
+		want   map[string][]string
+		errors []string
+	}{
+		{
+			name: "pacman error",
+			base: "arch",
+			fakes: map[string]string{
+				"pacman": "#!/bin/sh\necho 'warning: something odd' >&2\necho 'error: failed to initialize alpm library' >&2\nexit 1\n",
+				"snap":   fakeSnap,
+			},
+			want: map[string][]string{"snap_packages": {"core22", "firefox"}},
+			errors: []string{
+				"listing official_packages: pacman -Qqen: exit status 1: error: failed to initialize alpm library",
+				"listing yay_packages: pacman -Qqem: exit status 1: error: failed to initialize alpm library",
+			},
+		},
+		{
+			name:  "pacman exits 1 after listing packages",
+			base:  "arch",
+			fakes: map[string]string{"pacman": "#!/bin/sh\nprintf 'base\\n'\nexit 1\n"},
+			want:  map[string][]string{},
+			errors: []string{
+				"listing official_packages: pacman -Qqen: exit status 1",
+				"listing yay_packages: pacman -Qqem: exit status 1",
+			},
+		},
+		{
+			name: "flatpak fails after printing apps",
+			base: "arch",
+			fakes: map[string]string{
+				"pacman":  fakePacman,
+				"flatpak": "#!/bin/sh\nprintf 'flathub\\torg.mozilla.firefox\\n'\necho 'error: No such remote' >&2\nexit 1\n",
+			},
+			want: map[string][]string{
+				"official_packages": {"base", "linux", "vim"},
+				"yay_packages":      {"visual-studio-code-bin", "yay-bin"},
+			},
+			errors: []string{"listing flatpak_packages: flatpak list --app --columns=origin,application: exit status 1: error: No such remote"},
+		},
+		{
+			name: "snapd not running",
+			base: "arch",
+			fakes: map[string]string{
+				"pacman": fakePacman,
+				"snap":   "#!/bin/sh\necho 'error: cannot communicate with server: connection refused' >&2\nexit 1\n",
+			},
+			want: map[string][]string{
+				"official_packages": {"base", "linux", "vim"},
+				"yay_packages":      {"visual-studio-code-bin", "yay-bin"},
+			},
+			errors: []string{"listing snap_packages: snap list: exit status 1: error: cannot communicate with server: connection refused"},
+		},
+		{
+			name:   "dnf missing",
+			base:   "rhel",
+			want:   map[string][]string{},
+			errors: []string{`listing official_packages: dnf -q repoquery --userinstalled --disablerepo=* --qf %{name}\n: exec: "dnf": executable file not found in $PATH`},
+		},
+		{
+			name:  "killed without output",
+			base:  "arch",
+			fakes: map[string]string{"pacman": "#!/bin/sh\nkill -9 $$\n"},
+			want:  map[string][]string{},
+			errors: []string{
+				"listing official_packages: pacman -Qqen: signal: killed",
+				"listing yay_packages: pacman -Qqem: signal: killed",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.FakePATH(t, tt.fakes)
+
+			got, err := FetchPackages(tt.base)
+
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("FetchPackages(%s) = %q, want %q", tt.base, got, tt.want)
+			}
+			if err == nil {
+				t.Fatalf("FetchPackages(%s) reported no error", tt.base)
+			}
+			if lines := strings.Split(err.Error(), "\n"); len(lines) != len(tt.errors) {
+				t.Errorf("error has %d lines, want %d:\n%v", len(lines), len(tt.errors), err)
+			}
+			for _, want := range tt.errors {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to contain %q", err, want)
+				}
+			}
+		})
+	}
 }
 
-// fakeCommand returns a fake that prints output when it gets exactly args
-// (joined by spaces) and exits 2 otherwise, so a changed fetch command fails
-// loudly instead of parsing output meant for other arguments.
-func fakeCommand(name, args, output string) string {
+// fixtureCommand returns a fake that prints testdata/packages/<fixture> when
+// it gets args (same count, same text when joined by spaces), and exits 2 on
+// anything else, so a changed command fails loudly instead of parsing output
+// meant for other arguments.
+func fixtureCommand(t *testing.T, args []string, fixture string) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("testdata", "packages", fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return "#!/bin/sh\n" +
-		"if [ \"$*\" != '" + args + "' ]; then\n" +
-		"  echo \"fake " + name + ": unexpected arguments: $*\" >&2; exit 2\n" +
+		"if [ $# -ne " + strconv.Itoa(len(args)) + " ] || [ \"$*\" != '" + strings.Join(args, " ") + "' ]; then\n" +
+		"  echo \"unexpected arguments: $*\" >&2; exit 2\n" +
 		"fi\n" +
-		"printf '%s' '" + output + "'\n"
+		"exec cat '" + path + "'\n"
 }
 
-// fakeDpkgQuery answers both dpkg-query calls in the current Debian command.
-const fakeDpkgQuery = `#!/bin/sh
-fail() { echo "fake dpkg-query: unexpected arguments: $*" >&2; exit 2; }
-[ "$1" = "-W" ] || fail "$@"
-case "$2" in
-  '-f=${Package}\n')
-    [ $# -eq 2 ] || fail "$@"
-    printf 'bash\ncurl\nlibc6\n' ;;
-  '-f=${Package}=${Version}\n')
-    shift 2
-    for pkg in "$@"; do
-      case "$pkg" in
-        bash) printf 'bash=5.2.21-2\n' ;;
-        curl) printf 'curl=8.5.0-2\n' ;;
-        *) fail "$pkg" ;;
-      esac
-    done ;;
-  *) fail "$@" ;;
-esac
-`
+// fixtureLines returns the non-blank lines of a fixture, sorted: what
+// FetchPackages records for a tool that prints one name per line.
+func fixtureLines(t *testing.T, fixture string) []string {
+	t.Helper()
+	lines := splitLines(readFixture(t, fixture))
+	slices.Sort(lines)
+	return lines
+}
 
 func TestIntegrationFetchPackagesOtherFamilies(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	// Running these would also execute the current Debian command, which writes
-	// /tmp/all.txt and /tmp/manual.txt outside the test's temporary folders.
-	t.Skip("known bug (AGENTS.md §5): Package fetch commands are wrong for every family except Arch (versions pinned, wrong columns, wrong ls); remove this skip in the PR that fixes it")
-
-	// The fakes answer only the arguments today's fetch commands pass and exit
-	// 2 on anything else. Rewrite them together with the commands in the
-	// PKG-01 fix (docs/vision/VISION.md). Gentoo is left out: its command reads
-	// the host's /var/db/pkg.
+	dnfArgs := []string{"-q", "repoquery", "--userinstalled", "--disablerepo=*", "--qf", "%{name}\n"}
 	tests := []struct {
-		base  string
-		fakes map[string]string
-		want  []string
+		name    string
+		base    string
+		command string
+		args    []string
+		fixture string
+		want    []string
 	}{
 		{
-			base: "debian",
-			fakes: map[string]string{
-				"dpkg-query": fakeDpkgQuery,
-				"apt-mark":   fakeCommand("apt-mark", "showmanual", "bash\ncurl\n"),
+			name:    "debian",
+			base:    "debian",
+			command: "apt-mark",
+			args:    []string{"showmanual"},
+			fixture: "apt-mark-showmanual",
+			want:    fixtureLines(t, "apt-mark-showmanual"),
+		},
+		{
+			name:    "fedora with dnf5",
+			base:    "fedora",
+			command: "dnf",
+			args:    dnfArgs,
+			fixture: "dnf5-repoquery-userinstalled",
+			want: []string{
+				"bash", "bzip2", "coreutils", "dnf5", "dnf5-plugins", "fedora-release-container",
+				"filesystem", "gawk", "glibc-minimal-langpack", "gzip", "rootfiles", "rpm",
+				"shadow-utils", "sudo", "systemd-standalone-sysusers", "tar", "tmux", "tzdata",
+				"util-linux-core", "vim-enhanced", "vim-minimal", "xz", "zstd",
 			},
-			want: []string{"bash", "curl"},
 		},
 		{
-			base:  "rhel",
-			fakes: map[string]string{"rpm": fakeCommand("rpm", "-qa", "bash-5.2.26-3.fc40.x86_64\ncurl-8.6.0-7.fc40.x86_64\n")},
-			want:  []string{"bash", "curl"},
+			name:    "rhel with dnf4",
+			base:    "rhel",
+			command: "dnf",
+			args:    dnfArgs,
+			fixture: "dnf4-repoquery-userinstalled",
+			want: []string{
+				"almalinux-release", "bash", "binutils", "coreutils-single", "crypto-policies-scripts",
+				"curl-minimal", "findutils", "glibc-minimal-langpack", "hostname", "iputils",
+				"krb5-libs", "less", "libcurl-minimal", "python3-dnf-plugins-core", "rootfiles",
+				"systemd", "tar", "tmux", "vim-enhanced", "vim-minimal", "xz", "yum",
+			},
 		},
 		{
-			base:  "void",
-			fakes: map[string]string{"xbps-query": fakeCommand("xbps-query", "-l", "ii bash-5.2.21_1   GNU Bourne Again Shell\nii curl-8.8.0_1   Client for URLs\n")},
-			want:  []string{"bash", "curl"},
+			name:    "void",
+			base:    "void",
+			command: "xbps-query",
+			args:    []string{"-m"},
+			fixture: "xbps-query-m",
+			want:    []string{"base-files", "coreutils", "dash", "gawk", "grep", "run-parts", "sed", "tmux", "vim", "xbps"},
 		},
 		{
-			base: "opensuse",
-			fakes: map[string]string{"zypper": fakeCommand("zypper", "search --installed-only",
-				"Loading repository data...\nReading installed packages...\n\nS  | Name | Summary   | Type\n---+------+-----------+--------\ni+ | bash | The shell | package\ni  | curl | URLs      | package\n")},
-			want: []string{"bash", "curl"},
-		},
-		{
-			base:  "alpine",
-			fakes: map[string]string{"apk": fakeCommand("apk", "info -v", "bash-5.2.26-r0\ncurl-8.9.0-r0\n")},
-			want:  []string{"bash", "curl"},
-		},
-		{
-			base:  "nixos",
-			fakes: map[string]string{"nix-env": fakeCommand("nix-env", "-q", "bash-interactive-5.2p26\ncurl-8.7.1\n")},
-			want:  []string{"bash-interactive", "curl"},
+			name:    "nixos",
+			base:    "nixos",
+			command: "nix-env",
+			args:    []string{"-q"},
+			fixture: "nix-env-q",
+			want: []string{
+				"bash-interactive", "coreutils-full", "curl", "findutils", "git-minimal", "gnugrep",
+				"gnutar", "gzip", "iana-etc", "less", "man-db", "nix", "nss-cacert", "openssh",
+				"wget", "which",
+			},
 		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.base, func(t *testing.T) {
-			testutil.FakePATH(t, tt.fakes, "sh", "sort", "comm", "xargs", "rm", "tail", "awk", "cut")
-			got := FetchPackages(tt.base)["official_packages"]
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("official_packages = %q, want %q", got, tt.want)
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.FakePATH(t, map[string]string{tt.command: fixtureCommand(t, tt.args, tt.fixture)}, "cat")
+
+			got := fetchPackages(t, tt.base)
+
+			want := map[string][]string{"official_packages": tt.want}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("FetchPackages(%s) =\n%q\nwant\n%q", tt.base, got, want)
 			}
 		})
 	}
+}
+
+// setFile points a file seam at path for one test.
+func setFile(t *testing.T, seam *string, path string) {
+	t.Helper()
+	saved := *seam
+	*seam = path
+	t.Cleanup(func() { *seam = saved })
+}
+
+// setFixtureFile points a file seam at testdata/packages/<fixture>.
+func setFixtureFile(t *testing.T, seam *string, fixture string) {
+	t.Helper()
+	setFile(t, seam, filepath.Join("testdata", "packages", fixture))
+}
+
+func TestIntegrationFetchPackagesFromPackageRecords(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	rpmNames := func(t *testing.T) map[string]string {
+		return map[string]string{"rpm": fixtureCommand(t, []string{"-qa", "--qf", "%{NAME}\n"}, "rpm-qa-name")}
+	}
+
+	t.Run("opensuse", func(t *testing.T) {
+		testutil.FakePATH(t, rpmNames(t), "cat")
+		setFixtureFile(t, &zyppAutoInstalledFile, "zypp-AutoInstalled")
+
+		got := fetchPackages(t, "opensuse")["official_packages"]
+
+		want := []string{
+			"aaa_base", "bash", "ca-certificates", "ca-certificates-mozilla", "coreutils",
+			"cracklib-dict-small", "curl", "filesystem", "glibc", "glibc-locale-base", "gzip",
+			"libcurl-mini4", "lsb-release", "netcfg", "openSUSE-build-key", "openSUSE-release",
+			"openSUSE-release-appliance-docker", "openssl", "patterns-base-fips",
+			"patterns-base-minimal_base", "procps", "shadow", "system-user-nobody", "tar",
+			"timezone", "tmux", "vim", "zypp-excludedocs", "zypp-no-recommends", "zypper",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("official_packages =\n%q\nwant\n%q", got, want)
+		}
+	})
+
+	t.Run("opensuse without AutoInstalled", func(t *testing.T) {
+		testutil.FakePATH(t, rpmNames(t), "cat")
+		setFixtureFile(t, &zyppAutoInstalledFile, "missing")
+
+		got := fetchPackages(t, "opensuse")["official_packages"]
+
+		want := slices.DeleteFunc(slices.Compact(fixtureLines(t, "rpm-qa-name")), func(name string) bool {
+			return name == "gpg-pubkey"
+		})
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("official_packages =\n%q\nwant every package but gpg-pubkey:\n%q", got, want)
+		}
+	})
+
+	t.Run("alpine", func(t *testing.T) {
+		testutil.FakePATH(t, nil)
+		setFixtureFile(t, &apkWorldFile, "apk-world")
+
+		got := fetchPackages(t, "alpine")["official_packages"]
+
+		want := []string{"alpine-baselayout", "alpine-keys", "alpine-release", "apk-tools", "busybox", "curl", "musl-utils", "tmux", "vim"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("official_packages = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("gentoo", func(t *testing.T) {
+		testutil.FakePATH(t, nil)
+		setFixtureFile(t, &portageWorldFile, "portage-world")
+
+		got := fetchPackages(t, "gentoo")["official_packages"]
+
+		want := []string{
+			"app-editors/vim", "app-misc/neofetch", "app-shells/zsh", "dev-lang/python",
+			"dev-vcs/git", "sys-kernel/gentoo-sources", "www-client/firefox-bin", "x11-terms/alacritty",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("official_packages = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("unreadable records", func(t *testing.T) {
+		dir := t.TempDir()
+		tests := []struct {
+			base  string
+			setup func(t *testing.T)
+			want  string
+		}{
+			{"opensuse", func(t *testing.T) {
+				testutil.FakePATH(t, rpmNames(t), "cat")
+				setFile(t, &zyppAutoInstalledFile, dir)
+			}, "listing official_packages: read " + dir + ": is a directory"},
+			{"alpine", func(t *testing.T) {
+				testutil.FakePATH(t, nil)
+				setFile(t, &apkWorldFile, filepath.Join(dir, "world"))
+			}, "listing official_packages: open " + filepath.Join(dir, "world") + ": no such file or directory"},
+			{"gentoo", func(t *testing.T) {
+				testutil.FakePATH(t, nil)
+				setFile(t, &portageWorldFile, filepath.Join(dir, "world"))
+			}, "listing official_packages: open " + filepath.Join(dir, "world") + ": no such file or directory"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.base, func(t *testing.T) {
+				tt.setup(t)
+
+				got, err := FetchPackages(tt.base)
+
+				if len(got) != 0 {
+					t.Errorf("FetchPackages(%s) = %q, want nothing", tt.base, got)
+				}
+				if err == nil || err.Error() != tt.want {
+					t.Errorf("error = %v, want %q", err, tt.want)
+				}
+			})
+		}
+	})
 }

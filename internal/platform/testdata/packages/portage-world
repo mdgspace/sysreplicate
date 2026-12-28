@@ -1,0 +1,8 @@
+app-editors/vim
+app-misc/neofetch::guru
+app-shells/zsh
+dev-lang/python:3.12
+dev-vcs/git
+sys-kernel/gentoo-sources:6.6.52
+www-client/firefox-bin:rapid::gentoo
+x11-terms/alacritty
