@@ -4,9 +4,9 @@
 |---|---|
 | Feature IDs | RST-03, PKG-02 (setting up yay), EXP-01 (the script itself) |
 | Status | Partial |
-| Code | `internal/core/generator/scripts.go`: `GenerateInstallScript`, `scriptHeader`, `failureSummary`, `writePackages`, `packageNames`, `looksLikeOption`, `writeInstall`, `writeManagerSection`, `writeAUR`, `isYay`, `yaySetup`, `writeFlatpak`, `groupByRemote`, `writeSnap`; `internal/platform/packages.go`: `FetchPackages`, `addOptionalPackageManagers`; `internal/util/shell.go`: `ShellQuote`; `internal/domain/constants.go`: the install commands |
+| Code | `internal/core/generator/scripts.go`: `GenerateInstallScript`, `scriptHeader`, `failureSummary`, `writePackages`, `packageNames`, `looksLikeOption`, `writeInstall`, `writeManagerSection`, `writeAUR`, `isYay`, `yaySetup`, `writeFlatpak`, `groupByRemote`, `writeSnap`; `internal/platform/packages.go`: `FetchPackages` (see [`package-lists.md`](package-lists.md)); `internal/util/shell.go`: `ShellQuote`; `internal/domain/constants.go`: the install commands |
 | Introduced in | Before this file existed; reworked in #44 |
-| Last updated | 2026-12-27 |
+| Last updated | 2026-12-28 |
 
 ## Summary
 
@@ -23,7 +23,7 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 
 **Out of scope**
 - The services and cron section: [`automation.md`](automation.md).
-- Which packages are listed at backup time, on families other than Arch (PKG-01, PKG-14; #41).
+- Which packages are listed at backup time: [`package-lists.md`](package-lists.md).
 - Using the new system's package manager instead of the old one's (TR-01; #42).
 - Translating package names between families (TR-02 to TR-06).
 - Flatpak remotes, user installs and permission overrides (PKG-05); snap channels and classic confinement (PKG-06); repositories (PKG-03).
@@ -132,7 +132,6 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 | Item | Why not now | VISION ID / where it would go |
 |---|---|---|
 | Use the new system's package manager and warn when the families differ | Needs target detection at restore | TR-01, #42 |
-| Correct package lists on other families | Separate fix to the fetch commands | PKG-01, PKG-14, #41 |
 | Add Flatpak remotes, user installs and overrides | Needs the remotes recorded at backup | PKG-05 |
 | Snap channels and `--classic` | Needs them recorded at backup | PKG-06 |
 | Show the plan and a dry run before anything runs | Part of the plan engine | EXP-01, PLN-01 |
@@ -141,9 +140,8 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 
 ## Known issues
 
-- On every family except Arch, the package lists are wrong (Debian pins versions, for example), so most names fail and get listed. AGENTS.md §5; fixed by #41.
 - The script uses the old system's package manager (AGENTS.md §5; #42).
-- On NixOS, official packages install as `nixpkgs.<name>`, but NixOS's default channel is named `nixos`, and the Flatpak and snapd setup lines use bare names. This predates this file; the NixOS package handling is replaced in Phase 1.
+- On NixOS, official packages install as `nixpkgs.<name>`, but NixOS's default channel is named `nixos`, the recorded names aren't always attribute names (`bash-interactive` is `bashInteractive`; see [`package-lists.md`](package-lists.md)), and the Flatpak and snapd setup lines use bare names. This predates this file; the NixOS package handling is replaced in Phase 1.
 
 ## Edge cases handled
 
@@ -186,3 +184,4 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 | Date | PR | Change |
 |---|---|---|
 | 2026-12-27 | #44 | Context file written. Sections in a fixed order; no `set -e`; Flatpak, snapd and yay set up when missing or skipped and listed; yay from the repos or built from the AUR, skipped as root; snapd from the AUR on Arch; one batch per source with a one-at-a-time retry; failure list and exit 1; quoted names, without ones that look like options; POSIX sh; snapd started whenever snap is there; yay's own package left out of the AUR install; `--needed`; Flatpak and Snap left out when unused |
+| 2026-12-28 | #45 | Package lists now have their own file, [`package-lists.md`](package-lists.md); removed the known issue and left-for-later row about wrong lists on other families |

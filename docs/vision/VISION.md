@@ -128,7 +128,7 @@ Tables without a Status column are entirely planned.
 
 | ID | Feature | Detail | Phase | Status |
 |---|---|---|---|---|
-| PKG-01 | Native packages the user chose | Names only, no versions: `apt-mark showmanual`, `pacman -Qqen`, `dnf repoquery --userinstalled`, zypper's installed list minus `/var/lib/zypp/AutoInstalled`, `xbps-query -m`, `/etc/apk/world`, `/var/lib/portage/world`, Nix profile entries | 0 | 🟡 Arch only |
+| PKG-01 | Native packages the user chose | Names only, no versions: `apt-mark showmanual`, `pacman -Qqen`, `dnf repoquery --userinstalled`, zypper's installed list minus `/var/lib/zypp/AutoInstalled`, `xbps-query -m`, `/etc/apk/world`, `/var/lib/portage/world`, Nix profile entries | 0 | ✅ |
 | PKG-02 | Foreign packages | AUR packages (`pacman -Qqm`), locally installed `.deb` and `.rpm` files, with their source where known | 0 | 🟡 AUR only; the script sets up yay when it's missing |
 | PKG-03 | Repositories | PPAs and third-party apt sources, COPR, RPM Fusion, EPEL, multilib, Chaotic-AUR, Packman, OBS repos, with their signing keys | 2 | ⬜ |
 | PKG-04 | Package-manager settings | `pacman.conf` options, `dnf.conf`, apt preferences and pins, held or locked packages | 2 | ⬜ |
@@ -141,7 +141,7 @@ Tables without a Status column are entirely planned.
 | PKG-11 | Desktop extensions | GNOME Shell extensions and their enabled state, KDE widgets, KWin scripts | 2 | ⬜ |
 | PKG-12 | User-installed fonts | `~/.local/share/fonts` and `~/.fonts`, flagging fonts the target ships as packages | 2 | ⬜ |
 | PKG-13 | Hand-built software | Contents of `/usr/local` and `/opt`, reported (and archived on request) with a warning | 2 | ⬜ |
-| PKG-14 | Dependency pruning | Only top-level choices are recorded; the target's package manager resolves dependencies | 0 | 🟡 Arch and Debian only |
+| PKG-14 | Dependency pruning | Only top-level choices are recorded; the target's package manager resolves dependencies | 0 | ✅ native packages; snaps installed as dependencies are still listed (PKG-06) |
 
 ### 5.3 Scan: user configuration (CFG)
 
@@ -473,7 +473,7 @@ Each run writes a structured log to `~/.local/state/sysreplicate/`. Every failur
 - A five-option terminal menu: full backup, restore, packages only, keys only, dotfiles only.
 - All of `~/.ssh` and `~/.gnupg`, encrypted with an Argon2id-derived key and AES-GCM.
 - Detection of 9 distro families from os-release.
-- Arch package capture and restore work, and so do custom systemd units and cron. The install script keeps going past failures and lists the packages that didn't install. The other package commands, restore targeting the source distro, `~/.config` and plain-text secrets are known problems, listed in Phase 0.
+- Every family records the packages the user chose, by name, and they reinstall on the same family (NixOS installs still fail: wrong channel and attribute names). Custom systemd units and cron back up and restore too. The install script keeps going past failures and lists the packages that didn't install. Restore targeting the source distro, `~/.config` and plain-text secrets are known problems, listed in Phase 0.
 - Unit and integration tests, and CI that runs them along with build, vet, lint and govulncheck, were added in December 2026.
 
 ### 10.2 Other tools
@@ -498,14 +498,10 @@ Small, independent fixes. No design decisions needed.
 |---|---|---|
 | Record `VERSION_ID` and `VARIANT_ID` with the distro | SYS-01 | `internal/platform/distro.go` |
 | Build the install plan for the target distro, not the source | TR-01 | `internal/core/backup/restore.go` |
-| Rewrite the apt, dnf, zypper, xbps, apk, portage and nix package commands to list chosen packages by name only | PKG-01, PKG-14 | `internal/domain/constants.go` |
 | Walk `~/.config` with a default exclude list | CFG-02 | `internal/core/backup/dotfile_scanner.go` |
 | Hide the passphrase while typing | ARC-05 | `internal/ui/backup_integration.go` |
 | Stop storing file contents inside the JSON; make shell history and `.npmrc` opt-in | CFG-07 | `internal/core/backup/unified_backup.go` |
 | Create `dist/` for keys-only backups; don't print an error when the user quits; fix the restore banner's date format | — | `internal/ui/`, `internal/core/backup/` |
-| Read package lists from stdout only, and fail when a fetch command fails | — | `internal/platform/packages.go` |
-| Stop the Debian fetch command from writing fixed files in `/tmp` | PKG-01 | `internal/domain/constants.go` |
-| Tests for each package parser against recorded output (distro detection, encryption, backup, restore and script generation are already covered) | — | `internal/platform/` |
 
 Already in place and kept as they are: ARC-01, CFG-01, SEC-06.
 

@@ -15,7 +15,7 @@ Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Wind
 - Restore puts keys and config files back, then **writes a shell script** for packages and your services and cron jobs. It does not install packages for you.
 - Linux flavours are grouped into **9 families** (Debian-like, Arch-like, and so on) so Ubuntu and Mint both use `apt`.
 - Generated files go to `dist/` in the folder you run it from (gitignored in this repo). Restore overwrites files in your home folder after a single `y`.
-- **29** Go source files and **18** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
+- **30** Go source files and **18** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
 
 ## Table of contents
 
@@ -90,7 +90,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Analogy.** Airline alliances: you follow the alliance boarding rules, not a unique ritual per paint job.
 
-**Limits.** The script uses the package manager of the distro the backup was made on, not the one you restore on, so an Ubuntu backup restored on Fedora writes `apt-get` lines that all fail (the script continues). Package **names** are not translated either. Only Arch records a clean package list today; the other families’ lists carry versions or the wrong columns, so most of their install lines fail even on the same distro. Silverblue-style systems (read-only OS, updates like Git for binaries) get a warning; the script is still ordinary `dnf`/`apt`. See [OSTree](https://en.wikipedia.org/wiki/OSTree).
+**Limits.** The script uses the package manager of the distro the backup was made on, not the one you restore on, so an Ubuntu backup restored on Fedora writes `apt-get` lines that all fail (the script continues). Package **names** are not translated either. Every family records only the packages you chose, by name, so the install lines work when you restore on the same family (except NixOS: its install lines use the wrong channel name, and Nix package names aren’t always the attribute names `nix-env -iA` needs). Silverblue-style systems (read-only OS, updates like Git for binaries) get a warning; the script is still ordinary `dnf`/`apt`. See [OSTree](https://en.wikipedia.org/wiki/OSTree).
 
 **Read next.** [os-release(5)](https://www.freedesktop.org/software/systemd/man/250/os-release.html) — `ID` vs `ID_LIKE`.
 
@@ -146,7 +146,7 @@ flowchart TD
 
 ## 4. Quickstart
 
-Need: Linux, Go 1.26+, and the usual package-query tools (`dpkg-query`, `pacman`, `rpm`, …).
+Need: Linux, Go 1.26+, and your distro’s package tools (`apt-mark`, `pacman`, `dnf`, `rpm`, …).
 
 ```bash
 git clone https://github.com/mdgspace/sysreplicate.git
@@ -187,6 +187,8 @@ No settings by environment variable; the code only reads `$HOME` and `$USER` (or
 
 **Keys backed up:** every file under `~/.ssh/` and `~/.gnupg/`, subfolders included: keys with any name, `config` and `config.d/`, `known_hosts`, GnuPG’s private keys, public keyring (`pubring.kbx` or `public-keys.d/`), trust database and revocation certificates. Extra paths you type are taken whole: a file as is, a folder with everything in it. Symlinks are followed, and a linked file is saved as a copy. Sockets, pipes, lock files (`*.lock`), GnuPG’s `random_seed` and files over 64 MiB are skipped. All of it is encrypted with your passphrase. Details: [`docs/context/key-backup.md`](docs/context/key-backup.md).
 
+**Packages recorded:** only the ones you chose, by name, without versions or the dependencies they pulled in: `apt-mark showmanual`, `pacman -Qqen` plus `pacman -Qqem` for the AUR, `dnf repoquery --userinstalled`, `xbps-query -m`, rpm’s list minus the packages zypper installed automatically, apk’s and Portage’s world files, and `nix-env -q`. Flatpak apps and snaps are added when those tools are installed. A list that can’t be read is skipped with a warning. Details: [`docs/context/package-lists.md`](docs/context/package-lists.md).
+
 **Services and cron backed up:** your `.service`, `.timer` and `.target` files at the top of `/etc/systemd/system`, and whether each was enabled; your crontab, read with `crontab -l`; `/etc/crontab` and the files in `/etc/cron.d`, including ones packages installed. Files with nothing but comments are skipped. Each file comes back with its permissions, never writable by group or others. None of it is encrypted. Details: [`docs/context/automation.md`](docs/context/automation.md).
 
 ## 6. Directory tree
@@ -210,7 +212,7 @@ AGENTS.md                    # architecture and rules for contributors and AI ag
 .github/                     # CI workflows + Dependabot
 ```
 
-29 Go source files and 18 test files. No Docker or LICENSE on `main`.
+30 Go source files and 18 test files. No Docker or LICENSE on `main`.
 
 ## 7. Interfaces
 
@@ -301,6 +303,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #44 | The install script finishes on plain Arch: it installs each source in one batch, sets up yay from the AUR when needed, skips Flatpak and Snap when the old system had neither, and lists the packages that failed |
 | PR #39 | Services and cron jobs back up and restore: each enabled unit once, files unpacked beside the script, only enabled units enabled |
 | PR #38 | Every file in `~/.ssh` and `~/.gnupg` backed up, including the GnuPG public keyring |
 | PR #37 | Restore checks the passphrase and archive paths before writing anything |
@@ -355,6 +358,8 @@ What can still be built **in this repository**.
 **Ubuntu packages on Arch?** The script still calls `apt-get`, the Ubuntu package manager, so every package fails and ends up in the list at the end. See [§2.3](#23-map-to-a-family-not-a-clone).
 
 **Some packages didn't install?** The script lists them at the end and exits with status 1. A package may have been renamed or dropped, or come from a repository the new system doesn't have yet; install those by hand. AUR packages need the script run as yourself, not with `sudo`.
+
+**A “Warning: listing …” line during backup?** That package list couldn’t be read: its tool is missing or failed, and the line says why. That list isn’t in the archive; everything else is.
 
 **Empty `~/.config` after restore?** It was never packed as a tree.
 
