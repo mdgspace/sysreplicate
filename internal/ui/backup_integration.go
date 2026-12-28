@@ -224,7 +224,12 @@ func RunPackageReplication() {
 	tui.PrintText([]string{"Distribution:", distro})
 	tui.PrintText([]string{"Built On:", baseDistro})
 
-	packages := platform.FetchPackages(baseDistro)
+	packages, err := platform.FetchPackages(baseDistro)
+	if err != nil {
+		for _, line := range strings.Split(err.Error(), "\n") {
+			log.Println("Warning:", line)
+		}
+	}
 	jsonObj, err := generator.GenerateMetadata(domain.SystemInfo{
 		OS:         "linux",
 		Distro:     distro,

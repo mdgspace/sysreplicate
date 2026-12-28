@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mdgspace/sysreplicate/internal/core/automation"
@@ -65,9 +66,14 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 	}
 
 	distro, baseDistro := detectDistro()
-	packages := platform.FetchPackages(baseDistro)
+	packages, fetchErr := platform.FetchPackages(baseDistro)
 
 	fmt.Printf("Detected distro: %s (%s)\n", distro, baseDistro)
+	if fetchErr != nil {
+		for _, line := range strings.Split(fetchErr.Error(), "\n") {
+			fmt.Println("Warning:", line)
+		}
+	}
 	totalPackages := 0
 	for repo, pkgs := range packages {
 		if len(pkgs) > 0 {

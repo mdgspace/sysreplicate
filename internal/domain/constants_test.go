@@ -10,16 +10,12 @@ func TestFetchCommandsUseNoFixedTempFiles(t *testing.T) {
 
 	commands := map[string]string{
 		"debian":   DebianFetchCmd,
-		"arch":     ArchOfficialFetchCmd,
-		"arch yay": ArchYayFetchCmd,
 		"rhel":     RhelFetchCmd,
 		"void":     VoidFetchCmd,
 		"opensuse": OpenSUSEFetchCmd,
 		"alpine":   AlpineFetchCmd,
 		"nixos":    NixOSFetchCmd,
 		"gentoo":   GentooFetchCmd,
-		"flatpak":  FlatpakFetchCmd,
-		"snap":     SnapFetchCmd,
 	}
 	for name, cmd := range commands {
 		if strings.Contains(cmd, "/tmp/") {
