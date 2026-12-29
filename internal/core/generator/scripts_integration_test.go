@@ -26,7 +26,9 @@ const (
 // fakeInstaller is a fake package manager that logs its arguments and, when
 // asked to install flatpak, snapd or yay, copies itself in as that manager's
 // command, so the script finds the manager afterwards.
-const fakeInstaller = fakeLogger + `for arg in "$@"; do
+const fakeInstaller = fakeLogger + installManagers
+
+const installManagers = `for arg in "$@"; do
   case "$arg" in
     flatpak) cp "$0" "${0%/*}/flatpak" ;;
     snapd) cp "$0" "${0%/*}/snap" ;;
@@ -34,6 +36,14 @@ const fakeInstaller = fakeLogger + `for arg in "$@"; do
   esac
 done
 `
+
+// fakeArchPacman is plain Arch's pacman as a fake installer: snapd isn't in
+// its repos, as it is in Manjaro's. The yay it installs is a copy that can
+// install snapd.
+const fakeArchPacman = fakeLogger + `if [ "${0##*/}" = pacman ]; then
+  case " $* " in *" snapd "*) exit 1 ;; esac
+fi
+` + installManagers
 
 // fakePackageTools are the commands an Arch install script may call, run by
 // a user who isn't root.
@@ -176,11 +186,40 @@ func TestIntegrationInstallScriptBootstrapsMissingManagers(t *testing.T) {
 			},
 		},
 		{
+			name:     "snapd from the repos on manjaro",
+			base:     "arch",
+			packages: map[string][]string{"snap_packages": {"spotify"}},
+			fakes:    map[string]string{"pacman": fakeInstaller, "systemctl": fakeLogger},
+			want: []string{
+				"sudo pacman -S --needed --noconfirm snapd", "pacman -S --needed --noconfirm snapd",
+				"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
+				"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
+				"sudo snap install spotify", "snap install spotify",
+			},
+		},
+		{
 			name:     "snapd from the AUR on arch",
 			base:     "arch",
 			packages: map[string][]string{"snap_packages": {"spotify"}},
-			fakes:    map[string]string{"yay": fakeInstaller, "systemctl": fakeLogger},
+			fakes:    map[string]string{"pacman": fakeArchPacman, "yay": fakeInstaller, "systemctl": fakeLogger},
 			want: []string{
+				"sudo pacman -S --needed --noconfirm snapd", "pacman -S --needed --noconfirm snapd",
+				"yay -S --needed --noconfirm snapd",
+				"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
+				"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
+				"sudo snap install spotify", "snap install spotify",
+			},
+		},
+		{
+			// With no AUR packages to set yay up, the Snap section does it.
+			name:     "yay, then snapd, on arch",
+			base:     "arch",
+			packages: map[string][]string{"official_packages": {"vim"}, "snap_packages": {"spotify"}},
+			fakes:    map[string]string{"pacman": fakeArchPacman, "systemctl": fakeLogger},
+			want: []string{
+				"sudo pacman -S --needed --noconfirm vim", "pacman -S --needed --noconfirm vim",
+				"sudo pacman -S --needed --noconfirm snapd", "pacman -S --needed --noconfirm snapd",
+				"sudo pacman -S --needed --noconfirm yay", "pacman -S --needed --noconfirm yay",
 				"yay -S --needed --noconfirm snapd",
 				"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
 				"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
@@ -319,6 +358,44 @@ func TestIntegrationInstallScriptSkipsAUROffArch(t *testing.T) {
 	}
 }
 
+func TestIntegrationInstallScriptSnapdAsRootOnArch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	packages := map[string][]string{"snap_packages": {"spotify"}}
+	pacmanSnapd := []string{"sudo pacman -S --needed --noconfirm snapd", "pacman -S --needed --noconfirm snapd"}
+
+	t.Run("from the repos", func(t *testing.T) {
+		fakes := fakePackageTools("systemctl")
+		fakes["pacman"], fakes["id"] = fakeInstaller, fakeID(0)
+		logged, _, runErr := runScript(t, "arch", packages, nil, fakes)
+		if runErr != nil {
+			t.Fatalf("install script failed: %v", runErr)
+		}
+		if !slices.Contains(logged, "snap install spotify") || !slices.Equal(logged[:2], pacmanSnapd) {
+			t.Errorf("script ran %q, want snapd from pacman, then the snaps", logged)
+		}
+	})
+
+	t.Run("only in the AUR", func(t *testing.T) {
+		fakes := fakePackageTools()
+		fakes["pacman"], fakes["id"] = fakeArchPacman, fakeID(0)
+		logged, output, runErr := runScript(t, "arch", packages, nil, fakes)
+		assertFailed(t, runErr, output, "spotify")
+		if !slices.Equal(logged, pacmanSnapd) {
+			t.Errorf("script ran %q, want only %q as root", logged, pacmanSnapd)
+		}
+		for _, msg := range []string{
+			"snapd is in the AUR: run this script as yourself, not with sudo, to install it.",
+			"Skipped Snap packages: snapd could not be installed.",
+		} {
+			if !strings.Contains(output, msg) {
+				t.Errorf("output has no %q", msg)
+			}
+		}
+	})
+}
+
 func TestIntegrationInstallScriptSkipsManagersItCannotInstall(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
@@ -346,6 +423,10 @@ func TestIntegrationInstallScriptSkipsManagersItCannotInstall(t *testing.T) {
 	}
 	if !slices.Contains(logged, "crontab 0 * * * * echo hi") {
 		t.Errorf("the script stopped before restoring the crontab; ran %q", logged)
+	}
+	// The Snap section doesn't try again to set up the yay the AUR section couldn't.
+	if n := strings.Count(strings.Join(logged, "\n"), "sudo pacman -S --needed --noconfirm yay"); n != 1 {
+		t.Errorf("script tried to install yay %d times, want once: %q", n, logged)
 	}
 }
 

@@ -95,19 +95,20 @@ func writePackages(script *strings.Builder, baseDistro string, packages map[stri
 	if pkgs := packageNames(packages["official_packages"]); len(pkgs) > 0 {
 		writeOfficial(script, baseDistro, installCmd, pkgs)
 	}
-	if baseDistro == "arch" {
-		if pkgs := packageNames(packages["yay_packages"]); len(pkgs) > 0 {
-			writeAUR(script, pkgs)
-		}
-	} else if pkgs := SkippedAURPackages(packages); len(pkgs) > 0 {
+	aur := packageNames(packages["yay_packages"])
+	aurSection := baseDistro == "arch" && len(aur) > 0
+	if aurSection {
+		writeAUR(script, aur)
+	}
+	if skipped := SkippedAURPackages(packages); baseDistro != "arch" && len(skipped) > 0 {
 		script.WriteString("echo 'Skipped AUR packages: the AUR is only for Arch-based distros.'\n")
-		fmt.Fprintf(script, "add_failed %s\n", quoteAll(pkgs))
+		fmt.Fprintf(script, "add_failed %s\n", quoteAll(skipped))
 	}
 	if pkgs := packageNames(packages["flatpak_packages"]); len(pkgs) > 0 {
 		writeFlatpak(script, installCmd, pkgs)
 	}
 	if pkgs := packageNames(packages["snap_packages"]); len(pkgs) > 0 {
-		writeSnap(script, baseDistro, installCmd, pkgs)
+		writeSnap(script, baseDistro, installCmd, pkgs, aurSection)
 	}
 }
 
@@ -190,9 +191,8 @@ func writeAUR(script *strings.Builder, pkgs []string) {
 	if names := slices.DeleteFunc(slices.Clone(pkgs), isYay); len(names) > 0 {
 		writeInstall(&install, domain.AURInstallCmd, names)
 	}
-	yay := manager{label: "AUR", command: "yay", pkg: "yay", setup: yaySetup}
 	var section strings.Builder
-	writeManagerSection(&section, yay, install.String(), pkgs)
+	writeManagerSection(&section, yayManager, install.String(), pkgs)
 
 	script.WriteString("echo 'Installing AUR packages...'\n")
 	// yay and makepkg refuse to run as root.
@@ -208,6 +208,9 @@ func writeAUR(script *strings.Builder, pkgs []string) {
 func isYay(pkg string) bool {
 	return pkg == "yay" || pkg == "yay-bin" || pkg == "yay-git"
 }
+
+// yayManager sets yay up for AUR packages, and for snapd on Arch.
+var yayManager = manager{label: "AUR", command: "yay", pkg: "yay", setup: yaySetup}
 
 // yaySetup installs yay from the repos, which Manjaro and some other Arch-based
 // distros carry, or else builds yay-bin, its prebuilt release, from the AUR.
@@ -263,18 +266,42 @@ func groupByRemote(entries []string) ([]string, map[string][]string) {
 // writeSnap starts snapd before installing snaps, even when snap was already
 // there: snapd may have come in with the official or AUR packages, and
 // installing it doesn't start it on Arch. Starting it assumes systemd. snapd
-// isn't in Arch's official repos, so on Arch it comes from the AUR.
-func writeSnap(script *strings.Builder, baseDistro, installCmd string, pkgs []string) {
+// isn't in Arch's official repos, so on Arch it may come from the AUR; yayTried
+// says the AUR section has already tried to set yay up.
+func writeSnap(script *strings.Builder, baseDistro, installCmd string, pkgs []string, yayTried bool) {
 	var install strings.Builder
 	install.WriteString("sudo systemctl enable --now snapd.socket &&\n  sudo snap wait system seed.loaded\n")
 	writeInstall(&install, "sudo snap install", pkgs)
-	snapdCmd := installCmd
+	snapdSetup := installCmd + " snapd\n"
 	if baseDistro == "arch" {
-		snapdCmd = domain.AURInstallCmd
+		snapdSetup = archSnapdSetup(yayTried)
 	}
-	snap := manager{label: "Snap", command: "snap", pkg: "snapd", setup: snapdCmd + " snapd\n"}
+	snap := manager{label: "Snap", command: "snap", pkg: "snapd", setup: snapdSetup}
 	script.WriteString("echo 'Installing Snap packages...'\n")
 	writeManagerSection(script, snap, install.String(), pkgs)
+}
+
+// archSnapdSetup returns lines that install snapd from the repos, which
+// Manjaro's carry, or else from the AUR with yay, setting yay up first unless
+// yayTried. makepkg, which builds AUR packages, refuses to run as root.
+func archSnapdSetup(yayTried bool) string {
+	var withYay strings.Builder
+	if !yayTried {
+		writeSetup(&withYay, yayManager)
+	}
+	fmt.Fprintf(&withYay, "command -v yay >/dev/null && %s snapd\n", domain.AURInstallCmd)
+
+	var fromAUR strings.Builder
+	fromAUR.WriteString("if [ \"$(id -u)\" -eq 0 ]; then\n")
+	fromAUR.WriteString("  echo 'snapd is in the AUR: run this script as yourself, not with sudo, to install it.'\n")
+	fromAUR.WriteString("else\n")
+	fromAUR.WriteString(indent(withYay.String()))
+	fromAUR.WriteString("fi\n")
+
+	return "if ! " + domain.ArchInstallCmd + " snapd; then\n" +
+		"  echo 'snapd is not in your repos, installing it from the AUR...'\n" +
+		indent(fromAUR.String()) +
+		"fi\n"
 }
 
 // manager is a package manager the script installs first if it's missing.
@@ -289,10 +316,7 @@ type manager struct {
 // skips names, adding them to the failed list, if m still isn't there, or else
 // runs install, which may be empty.
 func writeManagerSection(script *strings.Builder, m manager, install string, names []string) {
-	fmt.Fprintf(script, "if ! command -v %s >/dev/null; then\n", m.command)
-	fmt.Fprintf(script, "  echo '%s not found, installing %s...'\n", m.command, m.pkg)
-	script.WriteString(indent(m.setup))
-	script.WriteString("fi\n")
+	writeSetup(script, m)
 	fmt.Fprintf(script, "if ! command -v %s >/dev/null; then\n", m.command)
 	fmt.Fprintf(script, "  echo 'Skipped %s packages: %s could not be installed.'\n", m.label, m.pkg)
 	fmt.Fprintf(script, "  add_failed %s\n", quoteAll(names))
@@ -300,6 +324,14 @@ func writeManagerSection(script *strings.Builder, m manager, install string, nam
 		script.WriteString("else\n")
 		script.WriteString(indent(install))
 	}
+	script.WriteString("fi\n")
+}
+
+// writeSetup writes lines that run m's setup when its command is missing.
+func writeSetup(script *strings.Builder, m manager) {
+	fmt.Fprintf(script, "if ! command -v %s >/dev/null; then\n", m.command)
+	fmt.Fprintf(script, "  echo '%s not found, installing %s...'\n", m.command, m.pkg)
+	script.WriteString(indent(m.setup))
 	script.WriteString("fi\n")
 }
 

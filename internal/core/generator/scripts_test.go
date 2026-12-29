@@ -163,13 +163,8 @@ func TestGenerateInstallScriptAllSources(t *testing.T) {
 		"  sudo flatpak install --noninteractive 'flathub' 'org.mozilla.firefox' || add_failed 'org.mozilla.firefox'",
 		"fi",
 	})
-	assertBlock(t, lines, "echo 'Installing Snap packages...'", slices.Concat([]string{
-		"if ! command -v snap >/dev/null; then",
-		"  echo 'snap not found, installing snapd...'",
-		"  yay -S --needed --noconfirm snapd",
-		"fi",
-		"if ! command -v snap >/dev/null; then",
-		"  echo 'Skipped Snap packages: snapd could not be installed.'",
+	// The snapd setup on Arch is checked in TestGenerateInstallScriptArchSnapdBootstrap.
+	assertBlock(t, lines, "  echo 'Skipped Snap packages: snapd could not be installed.'", slices.Concat([]string{
 		"  add_failed 'core22' 'spotify'",
 		"else",
 		"  sudo systemctl enable --now snapd.socket &&",
@@ -412,15 +407,47 @@ func TestGenerateInstallScriptTrimsNames(t *testing.T) {
 }
 
 func TestGenerateInstallScriptArchSnapdBootstrap(t *testing.T) {
+	// snapd comes from the repos where a distro carries it, as Manjaro does,
+	// and is otherwise built from the AUR with yay, which is set up first when
+	// no AUR section did. Neither builds as root.
 	lines := generate(t, "arch", map[string][]string{"snap_packages": {"spotify"}}, nil)
-	for _, line := range lines {
-		if strings.Contains(line, "pacman -S --needed --noconfirm snapd") {
-			t.Errorf("script installs snapd from the official repos, where it doesn't exist: %q", line)
-		}
-	}
-	if !slices.Contains(lines, "  yay -S --needed --noconfirm snapd") {
-		t.Errorf("script doesn't install snapd from the AUR:\n%s", strings.Join(lines, "\n"))
-	}
+	assertBlock(t, lines, "  echo 'snap not found, installing snapd...'", []string{
+		"  if ! sudo pacman -S --needed --noconfirm snapd; then",
+		"    echo 'snapd is not in your repos, installing it from the AUR...'",
+		`    if [ "$(id -u)" -eq 0 ]; then`,
+		"      echo 'snapd is in the AUR: run this script as yourself, not with sudo, to install it.'",
+		"    else",
+		"      if ! command -v yay >/dev/null; then",
+		"        echo 'yay not found, installing yay...'",
+		"        if ! sudo pacman -S --needed --noconfirm yay; then",
+		"          echo 'yay is not in your repos, building it from the AUR...'",
+		"          if build_dir=$(mktemp -d); then",
+		"            sudo pacman -S --needed --noconfirm git base-devel &&",
+		`              git clone --depth 1 https://aur.archlinux.org/yay-bin.git "$build_dir/yay-bin" &&`,
+		`              (cd "$build_dir/yay-bin" && makepkg -si --noconfirm)`,
+		`            rm -rf "$build_dir"`,
+		"          fi",
+		"        fi",
+		"      fi",
+		"      command -v yay >/dev/null && yay -S --needed --noconfirm snapd",
+		"    fi",
+		"  fi",
+		"fi",
+	})
+
+	// After an AUR section, yay is either there or couldn't be set up.
+	lines = generate(t, "arch", map[string][]string{"yay_packages": {"zoom"}, "snap_packages": {"spotify"}}, nil)
+	assertBlock(t, lines, "  echo 'snap not found, installing snapd...'", []string{
+		"  if ! sudo pacman -S --needed --noconfirm snapd; then",
+		"    echo 'snapd is not in your repos, installing it from the AUR...'",
+		`    if [ "$(id -u)" -eq 0 ]; then`,
+		"      echo 'snapd is in the AUR: run this script as yourself, not with sudo, to install it.'",
+		"    else",
+		"      command -v yay >/dev/null && yay -S --needed --noconfirm snapd",
+		"    fi",
+		"  fi",
+		"fi",
+	})
 }
 
 func TestGenerateInstallScriptYayBootstrap(t *testing.T) {
