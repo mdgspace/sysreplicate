@@ -117,7 +117,7 @@ Tables without a Status column are entirely planned.
 
 | ID | Feature | Detail | Phase | Status |
 |---|---|---|---|---|
-| SYS-01 | Distro and family detection | `ID`, `ID_LIKE`, `VERSION_ID` and `VARIANT_ID` from os-release, mapped to a family | 0 | 🟡 no version recorded |
+| SYS-01 | Distro and family detection | `ID`, `ID_LIKE`, `VERSION_ID` and `VARIANT_ID` from os-release, mapped to a family | 0 | ✅ |
 | SYS-02 | Immutable system detection | Check `/run/ostree-booted`, `transactional-update` and a read-only root instead of a list of names | 1 | 🟡 name list |
 | SYS-03 | Hardware profile | CPU, GPU vendor and the driver in use, UEFI or BIOS, architecture | 2 | ⬜ |
 | SYS-04 | Session profile | Desktop environment, window manager, Wayland or X11, display manager, init system, bootloader | 2 | ⬜ |
@@ -238,7 +238,7 @@ This is where SysReplicate should be better than anything else.
 
 | ID | Feature | Detail | Phase | Status |
 |---|---|---|---|---|
-| TR-01 | Target detection at restore | The install plan is built for the distro being restored on, never the source | 0 | 🟡 uses the source distro |
+| TR-01 | Target detection at restore | The install plan is built for the distro being restored on, never the source | 0 | ✅ |
 | TR-02 | Mapping database | Built offline in CI from the Repology database dump (project to binary package names for each repository), shipped inside the binary and updatable | 3 | ⬜ |
 | TR-03 | Resolver chain | Tried in order: (1) same name exists, (2) Repology project, (3) AppStream component ID, (4) provided binary or file (`pacman -F`, `apt-file`, `dnf provides`), (5) curated exceptions, (6) Flatpak, (7) container, (8) manual | 3 | ⬜ |
 | TR-04 | One-to-many and many-to-one | Handle split packages (Debian `-dev`, `-doc`, `lib*`) and merged ones | 3 | ⬜ |
@@ -472,8 +472,8 @@ Each run writes a structured log to `~/.local/state/sysreplicate/`. Every failur
 
 - A five-option terminal menu: full backup, restore, packages only, keys only, dotfiles only.
 - All of `~/.ssh` and `~/.gnupg`, encrypted with an Argon2id-derived key and AES-GCM.
-- Detection of 9 distro families from os-release.
-- Every family records the packages the user chose, by name, and they reinstall on the same family (NixOS installs still fail: wrong channel and attribute names). Custom systemd units and cron back up and restore too. The install script keeps going past failures and lists the packages that didn't install. Restore targeting the source distro, `~/.config` and plain-text secrets are known problems, listed in Phase 0.
+- Detection of 9 distro families from os-release, with the version and variant recorded in the backup.
+- Every family records the packages the user chose, by name, and they reinstall on the same family (NixOS installs still fail: wrong channel and attribute names). Custom systemd units and cron back up and restore too. The install script keeps going past failures and lists the packages that didn't install. Restore builds the install script for the distro it runs on; across families, the names that differ fail and are listed, since names aren't translated yet. `~/.config` and plain-text secrets are known problems, listed in Phase 0.
 - Unit and integration tests, and CI that runs them along with build, vet, lint and govulncheck, were added in December 2026.
 
 ### 10.2 Other tools
@@ -496,8 +496,6 @@ Small, independent fixes. No design decisions needed.
 
 | Fix | Feature IDs | Where |
 |---|---|---|
-| Record `VERSION_ID` and `VARIANT_ID` with the distro | SYS-01 | `internal/platform/distro.go` |
-| Build the install plan for the target distro, not the source | TR-01 | `internal/core/backup/restore.go` |
 | Walk `~/.config` with a default exclude list | CFG-02 | `internal/core/backup/dotfile_scanner.go` |
 | Hide the passphrase while typing | ARC-05 | `internal/ui/backup_integration.go` |
 | Stop storing file contents inside the JSON; make shell history and `.npmrc` opt-in | CFG-07 | `internal/core/backup/unified_backup.go` |

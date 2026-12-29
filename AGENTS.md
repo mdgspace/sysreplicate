@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and the humans working with them) on SysReplicate. Read all of it before changing anything.
 
-> **Last verified against the code:** 2026-12-28, commit `6e528b3` on `main`.
+> **Last verified against the code:** 2026-12-29, commit `66cfcb9` on `main`.
 > If anything below no longer matches the code, fixing this file is part of your change. See [§6.1](#61-keep-this-file-current-mandatory).
 
 ## Contents
@@ -19,7 +19,7 @@ Instructions for AI coding agents (and the humans working with them) on SysRepli
 
 ## 1. What this project is
 
-SysReplicate is a Linux-only Go program for people who reinstall or switch distributions. On the old system it packs SSH/GPG keys, a fixed list of dotfiles, the packages the user chose (by name), custom systemd units (`.service`, `.timer` and `.target` only) and cron files (the user's crontab and system cron) into one tarball. On the new system it writes keys and dotfiles back, and generates a shell script that reinstalls packages and copies the automation files into place from a folder restore writes beside it.
+SysReplicate is a Linux-only Go program for people who reinstall or switch distributions. On the old system it packs SSH/GPG keys, a fixed list of dotfiles, the packages the user chose (by name), custom systemd units (`.service`, `.timer` and `.target` only) and cron files (the user's crontab and system cron) into one tarball. On the new system it writes keys and dotfiles back, and generates a shell script, for the new system's distro family, that reinstalls packages and copies the automation files into place from a folder restore writes beside it.
 
 The long-term goal is to be the only tool anyone needs to hop distros. The full plan, with a stable ID for every feature (such as `TR-03`), is in [`docs/vision/VISION.md`](docs/vision/VISION.md). Today's user-facing behaviour is described in the [README](README.md).
 
@@ -117,11 +117,11 @@ The table describes the intended layering. Two places in today's code break it; 
 |---|---|---|
 | `cmd/sysreplicate` | `main.go` | `main()` calls `ui.Run()` |
 | `internal/ui` | `orchestrator.go` | `Run()`: checks `runtime.GOOS` (Linux only), shows the menu, maps choices 1–5 to functions |
-| | `backup_integration.go` | `RunUnifiedBackup`, `RunRestore`, `RunKeysBackup`, `RunDotfileBackup`, `RunPackageReplication`: prompts with `bufio.Scanner` on stdin, then calls core code |
+| | `backup_integration.go` | `RunUnifiedBackup`, `RunRestore`, `RunKeysBackup`, `RunDotfileBackup`, `RunPackageReplication`: prompts with `bufio.Scanner` on stdin, then calls core code. `RunRestore` passes the system it runs on, from `detectDistro`, to the restore |
 | `internal/tui` | `model.go`, `tea.go` | Bubble Tea `model` and `PublicOptions(list) (int, error)`, which returns the chosen item (1-based; 6 means the user quit) |
 | | `components.go`, `styles.go` | `PrintTitle`, `PrintText`, `PrintError` and render helpers |
-| `internal/core/backup` | `unified_backup.go` | `UnifiedBackupData` (the archive's JSON) and `UnifiedBackupManager.CreateUnifiedBackup`: detect distro, list packages, encrypt keys, scan dotfiles, detect automation, write the tarball |
-| | `restore.go` | `RestoreManager.RestoreFromBackup`: read and hash-check the JSON, `checkEntry` (rejects dotfile entries outside `$HOME`), `decryptKeys` (all keys in memory, before any file is written), `writeKeys` (new folders 0700, each key gets its recorded mode), extract regular files under `dotfiles/` into `$HOME`, generate the install script, print real counts |
+| `internal/core/backup` | `unified_backup.go` | `UnifiedBackupData` (the archive's JSON; embeds `domain.Distro`, so the distro fields sit at the top level) and `UnifiedBackupManager.CreateUnifiedBackup`: detect distro, list packages, encrypt keys, scan dotfiles, detect automation, write the tarball |
+| | `restore.go` | `RestoreManager.RestoreFromBackup`: read and hash-check the JSON, `checkEntry` (rejects dotfile entries outside `$HOME`), `decryptKeys` (all keys in memory, before any file is written), `writeKeys` (new folders 0700, each key gets its recorded mode), extract regular files under `dotfiles/` into `$HOME`, `warnAboutTarget` (the target's family is unknown or differs from the backup's, or AUR packages can't go on it), generate the install script for the target's family, print real counts. See [`docs/context/distro-detection.md`](docs/context/distro-detection.md) |
 | | `encrypt.go` | `DeriveKey` (Argon2id), `NewKeyDerivationParams`, `EncryptFile` (AES-256-GCM), `HashPayload`, `VerifyHash` |
 | | `key.go` | `BackupManager.CreateBackup` (keys-only backup), `encryptKeyFiles` (used by both backups; keys stored under their path; skips non-regular files and files over 64 MiB), `processCustomPaths`, `GetCustomPaths` (prompts for extra key paths) |
 | | `search.go` | `searchStandardLocations`, `discoverKeyFiles` and `collectKeyFiles` (every regular file in a key folder, following symlinks; real folders before linked ones; lock files and GnuPG's `random_seed` skipped). See [`docs/context/key-backup.md`](docs/context/key-backup.md) |
@@ -131,14 +131,14 @@ The table describes the intended layering. Two places in today's code break it; 
 | | `scanner.go` | `detectSystemDUnits` (top of `/etc/systemd/system` only; `.service`, `.timer` and `.target`), `enabledUnits` (names linked from `*.wants`, `*.requires` and `*.upholds`, and units with an alias), `isSnapUnit` (units snapd wrote are skipped), `detectCronjobs` (`crontab -l` through `readUserCrontab`, `/etc/crontab`, `/etc/cron.d`) |
 | | `backup.go` | `BackupAutomation` (writes unit and cron files into the tarball), `ValidateAutomationData` |
 | | `restore.go` | `GenerateRestorationCommands` (quoted, guarded `install`, `systemctl` and `crontab` lines; enables only units that were enabled; skips the user crontab when run as root), `restoreMode` (recorded mode without group or other write), `WriteRestoreFiles` (the files those lines copy, into `automation/` beside the script), `unitFile` and `cronFile` (one layout for the archive and that folder) |
-| `internal/core/generator` | `scripts.go` | `GenerateInstallScript(baseDistro, packages, automation, path)`: official, AUR, Flatpak and Snap sections in that order, each installed in one batch with a one-at-a-time retry (`writeInstall`); sets up yay (repos, then the AUR), Flatpak or snapd when missing, or skips that source (`writeManagerSection`); leaves out names that start with `-`; lists the packages that failed and exits 1; also writes the automation files beside the script; for an unknown family it skips packages but still restores automation. See [`docs/context/install-script.md`](docs/context/install-script.md) |
+| `internal/core/generator` | `scripts.go` | `GenerateInstallScript(baseDistro, packages, automation, path)`: official, AUR, Flatpak and Snap sections in that order, each installed in one batch with a one-at-a-time retry (`writeInstall`); sets up yay (repos, then the AUR), Flatpak or snapd when missing, or skips that source (`writeManagerSection`); on Arch, snapd comes from the repos or else through yay, which is set up first when there was no AUR section (`archSnapdSetup`); off Arch, AUR packages are listed as not installed (`SkippedAURPackages`); leaves out names that start with `-`; lists the packages that failed and exits 1; also writes the automation files beside the script; for an unknown family it skips packages but still restores automation. See [`docs/context/install-script.md`](docs/context/install-script.md) |
 | | `archive.go` | `WriteTarGz` (writes a 0600 .tar.gz and deletes it if any step, closing included, fails), `AddFileToTar` (reads the whole file, so a file that changes during the backup can't break the archive), `CreateBackupTarball` (keys-only), `CreateDotfilesBackupTarball` |
-| | `metadata.go` | `GenerateMetadata` (package JSON for menu option 3) |
-| `internal/platform` | `distro.go` | `knownDistros` map, `DetectDistro() (distro, baseDistro)`, `IsImmutableDistro()` |
+| | `metadata.go` | `GenerateMetadata(distro, packages)` (package JSON for menu option 3) |
+| `internal/platform` | `distro.go` | `knownDistros` map, `DetectDistro() domain.Distro` (ID, family, `VERSION_ID`, `VARIANT_ID`), `IsImmutableDistro()`. See [`docs/context/distro-detection.md`](docs/context/distro-detection.md) |
 | | `packages.go` | `FetchPackages(baseDistro) (map, error)`: runs the family's listers (`nativeListers`), plus Flatpak and Snap when they're installed; sorts and deduplicates names, leaves out a source with no packages, and returns an error naming every source it couldn't list. `commandOutput` runs a command without a shell, with `LC_ALL=C`, and reads stdout only. See [`docs/context/package-lists.md`](docs/context/package-lists.md) |
 | | `package_managers.go` | One lister per package manager and its parser: `apt-mark showmanual`, `pacman -Qqen`/`-Qqem`, `dnf -q repoquery --userinstalled`, `xbps-query -m`, rpm minus zypper's `AutoInstalled`, apk's and Portage's world files, `nix-env -q`, `flatpak list`, `snap list` |
 | `internal/domain` | `constants.go` | Output paths (except the keys-only tarball path, hard-coded in `key.go`), install command strings per family plus `AURInstallCmd` (yay), the files where openSUSE, Alpine and Gentoo record the packages the user chose, `DotfilePaths`, key locations, package-managed systemd dirs (including the Nix store) |
-| | `metadata.go` | `SystemInfo`, `KeyDerivationParams`, `BackupData`, `EncryptedKey`, `Dotfile`, `BackupMetadata` |
+| | `metadata.go` | `SystemInfo`, `Distro` (with `Description()` for messages; not `String()`, which embedding would promote), `KeyDerivationParams`, `BackupData`, `EncryptedKey`, `Dotfile`, `BackupMetadata` |
 | | `automation.go` | `AutomationData`, `SystemDUnit`, `Cronjob` |
 | `internal/util` | `logging.go` | `Logger` with Debug/Info/Warn/Error levels (used by the automation package) |
 | | `shell.go` | `ShellQuote`: single-quotes a value for the install script (used by the automation and generator packages) |
@@ -154,10 +154,10 @@ The table describes the intended layering. Two places in today's code break it; 
 
 **Menu 2, restore** (`ui.RunRestore`)
 1. Prompt for the tarball path, a `y` confirmation and the passphrase.
-2. `RestoreFromBackup`: `extractBackupData` (checks `integrity.hash` if present, and refuses the archive if a dotfile entry points outside `$HOME`) → `decryptKeys` (when the backup holds keys, a wrong passphrase or a damaged key stops here, before any file is written; archives from before the passphrase lock skip their keys with a warning) → `writeKeys` → `restoreDotfiles` → `generateInstallScript` (which also writes `dist/automation/` from the JSON).
+2. `RestoreFromBackup(path, passphrase, detectDistro())`: `extractBackupData` (checks `integrity.hash` if present, and refuses the archive if a dotfile entry points outside `$HOME`) → `decryptKeys` (when the backup holds keys, a wrong passphrase or a damaged key stops here, before any file is written; archives from before the passphrase lock skip their keys with a warning) → `writeKeys` → `restoreDotfiles` → `warnAboutTarget` → `generateInstallScript` (for the family of the system being restored on; it also writes `dist/automation/` from the JSON). The banner prints the backup's distro and this system's.
 3. Output: keys written to their recorded absolute paths, dotfiles written into `$HOME`, `dist/restored_packages_install.sh`, which the user runs, and `dist/automation/`, which the script copies into `/etc` and `crontab`. The script finds that folder through its own path, so it can be run from any folder.
 
-**Menu 3, packages only** (`ui.RunPackageReplication`): `DetectDistro` → `FetchPackages` → `dist/sys-info/package.json` and `dist/setup.sh`.
+**Menu 3, packages only** (`ui.RunPackageReplication`): `detectDistro` → `FetchPackages` → `dist/sys-info/package.json` and `dist/setup.sh`.
 
 **Menu 4, keys only** (`ui.RunKeysBackup`): passphrase → `backup.GetCustomPaths` → `BackupManager.CreateBackup` → `dist/key-backup-<timestamp>.tar.gz`. Nothing creates `dist/` on this path, so it fails if `dist/` doesn't exist yet. Menu 2 cannot restore this format.
 
@@ -170,13 +170,13 @@ The table describes the intended layering. Two places in today's code break it; 
 | Entry | Contents |
 |---|---|
 | `integrity.hash` | Hex SHA-256 of `unified_backup.json` (unkeyed) |
-| `unified_backup.json` | `UnifiedBackupData`: timestamp, system info, encrypted keys, dotfile metadata (including file contents), packages by source, automation data, distro, base distro, key-derivation params |
+| `unified_backup.json` | `UnifiedBackupData`: timestamp, system info, encrypted keys, dotfile metadata (including file contents), packages by source, automation data, distro, base distro, distro version and variant, key-derivation params |
 | `dotfiles/<path relative to $HOME>` | Each non-binary dotfile |
 | `automation/systemd/<unit>` | Custom unit files |
 | `automation/cron/crontab`, `automation/cron/cron.d/<file>`, `automation/cron/user-crontab` | `/etc/crontab`, `/etc/cron.d` files and the user's `crontab -l`. Archives made before #39 used `automation/cron/<file name>` for all of them; restore reads the JSON, so both work |
 
 Quirks of `unified_backup.json` that tests and readers must expect:
-- `system_info.distro` and `system_info.base_distro` are always empty. The real values are in the top-level `distro` and `base_distro` fields.
+- The distro is at the top level: `distro`, `base_distro`, and `distro_version_id` and `distro_variant_id` (left out when os-release has none; archives made before #46 never have them). `system_info` holds `hostname`, `username` and `os`; in archives made before #46 it also has `distro` and `base_distro` keys that are always empty, as does the keys-only `backup.json`.
 - `automation` is `null` when automation validation fails. Archives made before #39 have `null` on any system that had an enabled custom unit.
 - `is_enabled` on units comes from the `*.wants`, `*.requires` and `*.upholds` links (always `false` before #39); `is_active` is always `false`. The user crontab's `path` is empty. Units and system cron files have a `mode` (omitted when 0, as in older archives).
 - `encrypted_keys` is keyed by each key's original path. Archives made before #38 use other keys; restore reads `original_path`, so both work.
@@ -198,10 +198,11 @@ Changing any of these formats breaks existing archives. Say so in the PR and the
 
 ### 4.6 Distro families and package managers
 
-`DetectDistro` reads the first readable file of `/etc/os-release`, `/etc/lsb-release` and `/etc/issue`. It only parses `ID=` and `ID_LIKE=` lines, which only os-release has, so in practice detection needs `/etc/os-release`. It tries `ID` and then each `ID_LIKE` entry against `knownDistros` and returns `(distro, baseDistro)`.
+`DetectDistro` reads the first readable file of `/etc/os-release`, `/usr/lib/os-release`, `/etc/lsb-release` and `/etc/issue`. It only parses `ID=`, `ID_LIKE=`, `VERSION_ID=` and `VARIANT_ID=` lines, which only os-release has, so in practice detection needs an os-release file. It tries `ID` and then each `ID_LIKE` entry against `knownDistros` and returns a `domain.Distro`: `ID`, `BaseDistro` (the family), `VersionID` and `VariantID`. Values lose surrounding spaces and single or double quotes.
 
 - Base distros: `debian`, `arch`, `rhel`, `fedora`, `void`, `opensuse`, `alpine`, `nixos`, `gentoo`, or `unknown`.
-- If no file can be read, both values are `unknown`. If a file is read but has no `ID=` line, `distro` is an empty string.
+- If no file can be read, `ID` and `BaseDistro` are `unknown`. If a file is read but has no `ID=` line, `ID` is an empty string.
+- A backup records the distro it was made on; restore builds the install script for the distro it runs on (`ui.RunRestore` detects it). The families are compared, not the IDs.
 
 Adding a distro family today means editing four places, which must stay in step:
 1. `knownDistros` in `internal/platform/distro.go`
@@ -217,7 +218,7 @@ VISION.md Phase 1 replaces this with one `PackageManager` implementation per fam
 - The automation package logs through `util.Logger` (`automation.Log`) to stderr.
 - Most core errors are wrapped with context (`fmt.Errorf("...: %w", err)`). The generator package mostly returns bare errors.
 - Every archive is written through `generator.WriteTarGz`, which reports errors from closing the tar, gzip and file writers and deletes a half-written archive. `GenerateInstallScript` deletes a half-written script the same way.
-- Per-item failures (one key, one dotfile, one package list) are printed as warnings and skipped rather than aborting the run. `FetchPackages` returns the lists it could read plus an error for the rest; `CreateUnifiedBackup` and `RunPackageReplication` print each line of it as `Warning: ...`. Restore counts its warnings and ends with "finished with N warning(s)" instead of "completed successfully" when there were any.
+- Per-item failures (one key, one dotfile, one package list) are printed as warnings and skipped rather than aborting the run. `FetchPackages` returns the lists it could read plus an error for the rest; `CreateUnifiedBackup` and `RunPackageReplication` print each line of it as `Warning: ...`. Restore counts its warnings and ends with "finished with N warning(s)" instead of "completed successfully" when there were any. Its warnings include the ones `warnAboutTarget` prints about the system being restored on.
 - Go map iteration order is random. `CreateUnifiedBackup` prints its per-source package counts in map order. `GenerateInstallScript` writes its sections in a fixed order, and restore writes keys sorted by path. Sort keys before asserting on map-ordered output in tests.
 - The install script has no `set -e` and sticks to POSIX sh, so `sh install.sh` works too. Every step handles its own failure; packages that didn't install are collected with `add_failed`, and the script prints them and exits 1 at the end.
 
@@ -240,7 +241,6 @@ These are real defects, not design choices. Fixes are planned in [VISION Phase 0
 
 | Bug | Where |
 |---|---|
-| The install script uses the **source** distro's package manager, not the target's | `internal/core/backup/restore.go`, `generateInstallScript` |
 | `~/.config` is listed but skipped because folders are not walked | `internal/core/backup/dotfile_scanner.go` |
 | All of `/etc/crontab` and every non-empty `/etc/cron.d` file are captured and restored, including package-provided files | `internal/core/automation/scanner.go` |
 | Keys are restored to the old machine's absolute paths (such as `/home/olduser/.ssh/...`), while dotfiles go to the new `$HOME`; a different username breaks key restore | `internal/core/backup/restore.go` |
@@ -310,7 +310,7 @@ When you work on a feature or a fix and tests are relevant, write them **in the 
 - **Unit tests** cover one package's logic. Make them table-driven where it fits. Keep larger fixtures, such as os-release files or long recorded command output, in a `testdata/` folder next to the package; a few lines of fake output can stay inline in the test.
 - **Integration tests** cover a flow across packages, such as backup then restore. Name them `TestIntegration...`, put them in `*_integration_test.go` files, and start them with `if testing.Short() { t.Skip("integration test") }`. CI runs unit tests (`-short`) and integration tests (`-run '^TestIntegration'`) as separate steps, both with `-race` and `-shuffle=on`.
 - **Stay hermetic.** Never read the real `~/.ssh`, `~/.gnupg` or home folder, never write outside temporary folders, and use no network or `sudo`. `internal/testutil` provides `FakeHome`, `WorkDir` (generated files go to `dist/` in the current folder) and `FakePATH` (fake commands plus links to only the real tools you name, so host tools can't leak in).
-- **Seams.** Code that reads the host goes through an unexported package variable that tests can replace: `osReleaseFiles` and the package record files `zyppAutoInstalledFile`, `apkWorldFile` and `portageWorldFile` (platform), `systemdDir` and the cron paths (automation), `detectDistro` and `runAutomationBackup` (backup), and `showOptions` (ui). Production code never reassigns them. Use the same pattern for new host access, and restore the old value with `t.Cleanup`. Host commands (`FetchPackages`, `crontab -l`) are found on PATH, so tests replace them with `FakePATH`; the automation tests' `fakeTree` empties PATH so the real `crontab` can never run.
+- **Seams.** Code that reads the host goes through an unexported package variable that tests can replace: `osReleaseFiles` and the package record files `zyppAutoInstalledFile`, `apkWorldFile` and `portageWorldFile` (platform), `systemdDir` and the cron paths (automation), `detectDistro` and `runAutomationBackup` (backup), and `showOptions` and `detectDistro` (ui). Production code never reassigns them. Use the same pattern for new host access, and restore the old value with `t.Cleanup`. Host commands (`FetchPackages`, `crontab -l`) are found on PATH, so tests replace them with `FakePATH`; the automation tests' `fakeTree` empties PATH so the real `crontab` can never run.
 - **Known bugs** get a test for the *correct* behaviour that starts with `t.Skip("known bug (AGENTS.md §5): <row>; remove this skip in the PR that fixes it")`. Never assert buggy behaviour as correct. When you fix a bug, remove its skip and its §5 row in the same PR.
 - Go map order is random: check contents rather than order, or sort keys before comparing generated output.
 
