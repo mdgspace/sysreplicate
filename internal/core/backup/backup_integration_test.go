@@ -298,7 +298,7 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 	})
 
 	wipeHome(t, home)
-	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase); err != nil {
+	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase, backupHostDistro); err != nil {
 		t.Fatalf("RestoreFromBackup: %v", err)
 	}
 
@@ -410,7 +410,7 @@ func TestIntegrationRestoreRejectsTamperedBackup(t *testing.T) {
 	tampered := filepath.Join(t.TempDir(), "tampered.tar.gz")
 	testutil.WriteTarGz(t, tampered, entries)
 
-	err := NewRestoreManager().RestoreFromBackup(tampered, passphrase)
+	err := NewRestoreManager().RestoreFromBackup(tampered, passphrase, backupHostDistro)
 	if err == nil || !strings.Contains(err.Error(), "integrity check failed") {
 		t.Fatalf("RestoreFromBackup(tampered) error = %v, want an integrity error", err)
 	}
@@ -432,7 +432,7 @@ func TestIntegrationRestoreWrongPassphrase(t *testing.T) {
 	bashrc := filepath.Join(home, ".bashrc")
 	testutil.WriteFile(t, bashrc, "# set up on the new machine\n", 0o644)
 
-	err := NewRestoreManager().RestoreFromBackup(tarball, "wrong passphrase")
+	err := NewRestoreManager().RestoreFromBackup(tarball, "wrong passphrase", backupHostDistro)
 	if err == nil || !strings.Contains(err.Error(), "wrong passphrase") {
 		t.Fatalf("RestoreFromBackup(wrong passphrase) error = %v, want a wrong-passphrase error", err)
 	}
@@ -467,7 +467,7 @@ func TestIntegrationRestoreOldArchiveWithoutKeyParams(t *testing.T) {
 	})
 
 	rm := NewRestoreManager()
-	if err := rm.RestoreFromBackup(tarball, "any passphrase"); err != nil {
+	if err := rm.RestoreFromBackup(tarball, "any passphrase", backupHostDistro); err != nil {
 		t.Fatalf("RestoreFromBackup(old archive): %v", err)
 	}
 	if got := testutil.ReadFile(t, filepath.Join(home, ".bashrc")); got != "# old bashrc\n" {
@@ -490,7 +490,7 @@ func TestIntegrationRestoreKeyFolderModes(t *testing.T) {
 	home := setupBackupHost(t)
 	tarball := createUnifiedBackup(t)
 	wipeHome(t, home)
-	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase); err != nil {
+	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase, backupHostDistro); err != nil {
 		t.Fatalf("RestoreFromBackup: %v", err)
 	}
 	for _, dir := range []string{".ssh", ".gnupg"} {
@@ -548,7 +548,7 @@ func assertCraftedEntryRejected(t *testing.T, home, entryName string, mustNotExi
 		{Name: entryName, Mode: 0o644, Body: "written outside $HOME"},
 	})
 
-	err = NewRestoreManager().RestoreFromBackup(crafted, passphrase)
+	err = NewRestoreManager().RestoreFromBackup(crafted, passphrase, backupHostDistro)
 	if err == nil || !strings.Contains(err.Error(), "unsafe archive entry") {
 		t.Errorf("RestoreFromBackup(crafted) error = %v, want an unsafe-entry error", err)
 	}
@@ -562,7 +562,7 @@ func TestIntegrationRestoreUnpacksAutomationFiles(t *testing.T) {
 	home := setupBackupHost(t)
 	tarball := createUnifiedBackup(t)
 	wipeHome(t, home)
-	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase); err != nil {
+	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase, backupHostDistro); err != nil {
 		t.Fatalf("RestoreFromBackup: %v", err)
 	}
 
@@ -586,6 +586,113 @@ func TestIntegrationRestoreUnpacksAutomationFiles(t *testing.T) {
 	}
 }
 
+func TestIntegrationRestoreOnAnotherDistro(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	tests := []struct {
+		name         string
+		target       domain.Distro
+		wantLines    []string // in the install script
+		wantWarnings []string
+	}{
+		{
+			name:   "same family",
+			target: domain.Distro{ID: "endeavouros", BaseDistro: "arch"},
+			wantLines: []string{
+				`if ! sudo pacman -S --needed --noconfirm "$@"; then`,
+				"    yay -S --needed --noconfirm 'visual-studio-code-bin' || add_failed 'visual-studio-code-bin'",
+			},
+		},
+		{
+			// Flatpak apps and snaps don't depend on the family, so they still install.
+			name:   "another family",
+			target: domain.Distro{ID: "fedora", BaseDistro: "fedora", VersionID: "41"},
+			wantLines: []string{
+				"set -- 'base' 'vim'",
+				`if ! sudo dnf install -y "$@"; then`,
+				"echo 'Skipped AUR packages: the AUR is only for Arch-based distros.'",
+				"add_failed 'visual-studio-code-bin'",
+				"  sudo dnf install -y flatpak",
+				"  sudo flatpak install --noninteractive 'flathub' 'org.mozilla.firefox' || add_failed 'org.mozilla.firefox'",
+				"  sudo dnf install -y snapd",
+				"  sudo snap install 'firefox' || add_failed 'firefox'",
+			},
+			wantWarnings: []string{
+				"Warning: The backup is from the arch family and this system is fedora. Package names aren't translated, so packages named differently here won't install; the script lists them at the end",
+				"Warning: AUR packages are skipped, since the AUR is only for Arch-based distros; the script lists them at the end",
+			},
+		},
+		{
+			name:   "unknown family",
+			target: domain.Distro{ID: "solus", BaseDistro: "unknown", VersionID: "4.5"},
+			wantLines: []string{
+				"echo 'Unsupported distro: skipping package installation.'",
+				"sudo systemctl enable --now 'backup.service' || true",
+			},
+			wantWarnings: []string{
+				"Warning: This system's distro family is unknown, so the install script won't install any packages",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := setupBackupHost(t)
+			tarball := createUnifiedBackup(t)
+			wipeHome(t, home)
+
+			var restoreErr error
+			stdout := captureStdout(t, func() {
+				restoreErr = NewRestoreManager().RestoreFromBackup(tarball, passphrase, tt.target)
+			})
+			if restoreErr != nil {
+				t.Fatalf("RestoreFromBackup: %v", restoreErr)
+			}
+			assertRestored(t, home, fixtureKeys)
+			assertRestored(t, home, fixtureDotfiles)
+
+			for _, want := range []string{
+				"Original system: alice@" + mustHostname(t) + ", manjaro 25.0.1 (arch family)\n",
+				"This system: " + tt.target.Description() + "\n",
+			} {
+				if !strings.Contains(stdout, want) {
+					t.Errorf("output has no %q:\n%s", want, stdout)
+				}
+			}
+			var warnings []string
+			for _, line := range strings.Split(stdout, "\n") {
+				if strings.HasPrefix(line, "Warning:") {
+					warnings = append(warnings, line)
+				}
+			}
+			if !slices.Equal(warnings, tt.wantWarnings) {
+				t.Errorf("warnings = %q, want %q", warnings, tt.wantWarnings)
+			}
+
+			script := testutil.ReadFile(t, domain.RestoreScriptPath)
+			lines := strings.Split(script, "\n")
+			for _, want := range tt.wantLines {
+				if !slices.Contains(lines, want) {
+					t.Errorf("install script has no line %q:\n%s", want, script)
+				}
+			}
+			if tt.target.BaseDistro != "arch" && (strings.Contains(script, "pacman") || strings.Contains(script, "yay")) {
+				t.Errorf("install script for %s uses pacman or yay:\n%s", tt.target.BaseDistro, script)
+			}
+		})
+	}
+}
+
+// mustHostname returns the host name the backup records.
+func mustHostname(t *testing.T) string {
+	t.Helper()
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hostname
+}
+
 func TestIntegrationRestoreKeysIntoNewHome(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
@@ -596,7 +703,7 @@ func TestIntegrationRestoreKeysIntoNewHome(t *testing.T) {
 	tarball := createUnifiedBackup(t)
 	newHome := testutil.FakeHome(t)
 
-	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase); err != nil {
+	if err := NewRestoreManager().RestoreFromBackup(tarball, passphrase, backupHostDistro); err != nil {
 		t.Fatalf("RestoreFromBackup: %v", err)
 	}
 	assertRestored(t, newHome, fixtureKeys)

@@ -288,6 +288,37 @@ func TestIntegrationInstallScriptSkipsAURAsRoot(t *testing.T) {
 	}
 }
 
+func TestIntegrationInstallScriptSkipsAUROffArch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	// snapd comes from Debian's repos with the snaps, so only the other AUR
+	// package is listed as not installed.
+	packages := map[string][]string{
+		"official_packages": {"vim"},
+		"yay_packages":      {"snapd", "visual-studio-code-bin"},
+		"snap_packages":     {"spotify"},
+	}
+	fakes := fakePackageTools("systemctl")
+	fakes["apt-get"] = fakeInstaller
+
+	logged, output, runErr := runScript(t, "debian", packages, nil, fakes)
+	assertFailed(t, runErr, output, "visual-studio-code-bin")
+	want := []string{
+		"sudo apt-get install -y vim", "apt-get install -y vim",
+		"sudo apt-get install -y snapd", "apt-get install -y snapd",
+		"sudo systemctl enable --now snapd.socket", "systemctl enable --now snapd.socket",
+		"sudo snap wait system seed.loaded", "snap wait system seed.loaded",
+		"sudo snap install spotify", "snap install spotify",
+	}
+	if !slices.Equal(logged, want) {
+		t.Errorf("script ran\n%q\nwant\n%q", logged, want)
+	}
+	if !strings.Contains(output, "Skipped AUR packages: the AUR is only for Arch-based distros.") {
+		t.Error("no message about the skipped AUR packages")
+	}
+}
+
 func TestIntegrationInstallScriptSkipsManagersItCannotInstall(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")

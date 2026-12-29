@@ -75,13 +75,16 @@ func TestIntegrationRunRestore(t *testing.T) {
 	testutil.Umask(t, 0o022)
 	home := testutil.FakeHome(t)
 	testutil.WorkDir(t)
+	useDistro(t, domain.Distro{ID: "endeavouros", BaseDistro: "arch"})
 	archive := craftUnifiedBackup(t, home)
 
 	// Answers to: tarball path, overwrite confirmation, passphrase.
 	stdout, _ := runWithIO(t, archive+"\ny\n"+testPassphrase+"\n", RunRestore)
 
-	if !strings.Contains(stdout, "System restore completed successfully!") {
-		t.Errorf("restore didn't finish:\n%s", stdout)
+	for _, want := range []string{"This system: endeavouros (arch family)", "System restore completed successfully!"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output has no %q:\n%s", want, stdout)
+		}
 	}
 	if got := testutil.ReadFile(t, filepath.Join(home, ".ssh", "id_ed25519")); got != privateKey {
 		t.Errorf("key restored as %q", got)
@@ -102,6 +105,7 @@ func TestIntegrationRunRestoreBannerDate(t *testing.T) {
 
 	home := testutil.FakeHome(t)
 	testutil.WorkDir(t)
+	useDistro(t, domain.Distro{ID: "arch", BaseDistro: "arch"})
 	archive := craftUnifiedBackup(t, home) // made on 2026-12-23 at 10:30:00 UTC
 
 	stdout, _ := runWithIO(t, archive+"\ny\n"+testPassphrase+"\n", RunRestore)

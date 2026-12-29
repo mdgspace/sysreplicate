@@ -12,8 +12,9 @@ import (
 	"github.com/mdgspace/sysreplicate/internal/util"
 )
 
-// GenerateInstallScript creates a shell script to install all packages for the given distro,
-// plus the automation files it copies into place, in a folder beside the script.
+// GenerateInstallScript creates a shell script that installs packages with the
+// package manager of baseDistro, the family of the system it will run on, plus
+// the automation files it copies into place, in a folder beside the script.
 // Returns an error if the script or those files cannot be written.
 func GenerateInstallScript(baseDistro string, packages map[string][]string, automationData *domain.AutomationData, scriptPath string) (err error) {
 	f, err := os.Create(scriptPath)
@@ -94,8 +95,13 @@ func writePackages(script *strings.Builder, baseDistro string, packages map[stri
 	if pkgs := packageNames(packages["official_packages"]); len(pkgs) > 0 {
 		writeOfficial(script, baseDistro, installCmd, pkgs)
 	}
-	if pkgs := packageNames(packages["yay_packages"]); len(pkgs) > 0 {
-		writeAUR(script, pkgs)
+	if baseDistro == "arch" {
+		if pkgs := packageNames(packages["yay_packages"]); len(pkgs) > 0 {
+			writeAUR(script, pkgs)
+		}
+	} else if pkgs := SkippedAURPackages(packages); len(pkgs) > 0 {
+		script.WriteString("echo 'Skipped AUR packages: the AUR is only for Arch-based distros.'\n")
+		fmt.Fprintf(script, "add_failed %s\n", quoteAll(pkgs))
 	}
 	if pkgs := packageNames(packages["flatpak_packages"]); len(pkgs) > 0 {
 		writeFlatpak(script, installCmd, pkgs)
@@ -103,6 +109,17 @@ func writePackages(script *strings.Builder, baseDistro string, packages map[stri
 	if pkgs := packageNames(packages["snap_packages"]); len(pkgs) > 0 {
 		writeSnap(script, baseDistro, installCmd, pkgs)
 	}
+}
+
+// SkippedAURPackages returns the AUR packages that a script for a family other
+// than Arch lists as not installed: all of them except yay's own builds, which
+// only matter on Arch, and snapd when there are snaps, since the Snap section
+// installs it with the family's command.
+func SkippedAURPackages(packages map[string][]string) []string {
+	hasSnaps := len(packageNames(packages["snap_packages"])) > 0
+	return slices.DeleteFunc(packageNames(packages["yay_packages"]), func(pkg string) bool {
+		return isYay(pkg) || (hasSnaps && pkg == "snapd")
+	})
 }
 
 // packageNames returns the names in pkgs, trimmed, without blank ones or ones

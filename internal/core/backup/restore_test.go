@@ -153,6 +153,42 @@ func encryptedKey(t *testing.T, path, data string, config *EncryptionConfig) dom
 	return domain.EncryptedKey{OriginalPath: path, EncryptedData: encoded, Permissions: 0o4600}
 }
 
+func TestWarnAboutTarget(t *testing.T) {
+	aur := map[string][]string{"official_packages": {"vim"}, "yay_packages": {"visual-studio-code-bin"}}
+	tests := []struct {
+		name         string
+		source       string
+		packages     map[string][]string
+		target       string
+		wantWarnings int
+	}{
+		{"same family", "arch", aur, "arch", 0},
+		{"another family", "debian", nil, "fedora", 1},
+		{"another family with AUR packages", "arch", aur, "debian", 2},
+		{"unknown target", "arch", aur, "unknown", 1},
+		{"no target family", "arch", aur, "", 1},
+		{"older archive without AUR packages", "arch", map[string][]string{"yay_packages": {"", " "}}, "debian", 1},
+		// The script leaves these out off Arch, so there is nothing to warn about.
+		{"only yay in the AUR list", "arch", map[string][]string{"yay_packages": {"yay-bin"}}, "debian", 1},
+		{"snapd for the snaps", "arch", map[string][]string{"yay_packages": {"snapd"}, "snap_packages": {"spotify"}}, "debian", 1},
+		// Without a known source family there are no official packages to translate.
+		{"unknown source", "unknown", nil, "fedora", 0},
+		{"no source family", "", nil, "fedora", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rm := &RestoreManager{backupData: &UnifiedBackupData{
+				Packages: tt.packages,
+				Distro:   domain.Distro{BaseDistro: tt.source},
+			}}
+			rm.warnAboutTarget(domain.Distro{BaseDistro: tt.target})
+			if rm.warnings != tt.wantWarnings {
+				t.Errorf("warnings = %d, want %d", rm.warnings, tt.wantWarnings)
+			}
+		})
+	}
+}
+
 func TestDecryptKeys(t *testing.T) {
 	params := testParams()
 	config := &EncryptionConfig{Key: DeriveKey(passphrase, params)}

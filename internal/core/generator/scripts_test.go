@@ -454,6 +454,52 @@ func TestGenerateInstallScriptYayBootstrap(t *testing.T) {
 	})
 }
 
+func TestGenerateInstallScriptSkipsAUROffArch(t *testing.T) {
+	// A backup from Arch restored on another family: the AUR packages are
+	// listed as not installed, and yay is never set up.
+	for _, base := range []string{"debian", "fedora", "nixos"} {
+		t.Run(base, func(t *testing.T) {
+			lines := generate(t, base, map[string][]string{
+				"official_packages": {"vim"},
+				"yay_packages":      {"visual-studio-code-bin", "yay", "zoom"},
+			}, nil)
+			assertBlock(t, lines, "echo 'Skipped AUR packages: the AUR is only for Arch-based distros.'", []string{
+				"add_failed 'visual-studio-code-bin' 'zoom'",
+			})
+			if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "yay") || strings.Contains(line, "pacman") }) {
+				t.Errorf("script sets up or lists yay off Arch:\n%s", strings.Join(lines, "\n"))
+			}
+		})
+	}
+
+	// With only yay's own builds, there is nothing to list.
+	lines := generate(t, "debian", map[string][]string{"yay_packages": {"yay-bin"}}, nil)
+	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "AUR") }) {
+		t.Errorf("script has an AUR line for yay alone:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestSkippedAURPackages(t *testing.T) {
+	tests := []struct {
+		name     string
+		packages map[string][]string
+		want     []string
+	}{
+		{"none", nil, nil},
+		{"blank names from older archives", map[string][]string{"yay_packages": {""}}, nil},
+		{"yay's own builds", map[string][]string{"yay_packages": {"yay", "yay-bin", "yay-git", "zoom"}}, []string{"zoom"}},
+		{"snapd for the snaps", map[string][]string{"yay_packages": {"snapd", "zoom"}, "snap_packages": {"spotify"}}, []string{"zoom"}},
+		{"snapd without snaps", map[string][]string{"yay_packages": {"snapd", "zoom"}}, []string{"snapd", "zoom"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SkippedAURPackages(tt.packages); !slices.Equal(got, tt.want) {
+				t.Errorf("SkippedAURPackages() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestGenerateInstallScriptLeavesOutYay(t *testing.T) {
 	// yay is set up before the AUR packages install, so installing yay's own
 	// package as well would only conflict with it.

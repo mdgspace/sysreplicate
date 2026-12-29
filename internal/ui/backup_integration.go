@@ -14,6 +14,10 @@ import (
 	"github.com/mdgspace/sysreplicate/internal/tui"
 )
 
+// detectDistro reads this system's os-release. It is a variable only so tests
+// can choose the distro; production code never changes it.
+var detectDistro = platform.DetectDistro
+
 // handle backup integration
 func RunUnifiedBackup() {
 	fmt.Println("=== Unified System Backup (Keys + Dotfiles + Packages) ===")
@@ -137,7 +141,7 @@ func RunRestore() {
 	}
 
 	rm := backup.NewRestoreManager()
-	err = rm.RestoreFromBackup(tarballPath, passphrase)
+	err = rm.RestoreFromBackup(tarballPath, passphrase, detectDistro())
 	if err != nil {
 		log.Printf("Restoration failed: %v", err)
 		return
@@ -213,10 +217,6 @@ func RunDotfileBackup() {
 
 	fmt.Println("Backup complete!")
 }
-
-// detectDistro reads this system's os-release. It is a variable only so tests
-// can choose the distro; production code never changes it.
-var detectDistro = platform.DetectDistro
 
 func RunPackageReplication() {
 	distro := detectDistro()
