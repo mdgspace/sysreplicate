@@ -87,12 +87,15 @@ var wantPackages = map[string][]string{
 	"snap_packages":     {"firefox"},
 }
 
+// backupHostDistro is the distro the fake backup host reports.
+var backupHostDistro = domain.Distro{ID: "manjaro", BaseDistro: "arch", VersionID: "25.0.1"}
+
 // stubHostSteps replaces the backup steps that read the host: distro detection
-// reports Manjaro, and automation detection returns data.
+// reports backupHostDistro, and automation detection returns data.
 func stubHostSteps(t *testing.T, data *domain.AutomationData) {
 	t.Helper()
 	savedDetect, savedAutomation := detectDistro, runAutomationBackup
-	detectDistro = func() (string, string) { return "manjaro", "arch" }
+	detectDistro = func() domain.Distro { return backupHostDistro }
 	runAutomationBackup = func(_ *UnifiedBackupManager, backupData *UnifiedBackupData) error {
 		if err := automation.NewAutomationManager().ValidateAutomationData(data); err != nil {
 			return err
@@ -225,8 +228,18 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 		t.Fatalf("unified_backup.json doesn't parse: %v", err)
 	}
 	t.Run("archive contents", func(t *testing.T) {
-		if data.Distro != "manjaro" || data.BaseDistro != "arch" {
-			t.Errorf("distro = (%q, %q), want (manjaro, arch)", data.Distro, data.BaseDistro)
+		if data.Distro != backupHostDistro {
+			t.Errorf("distro = %#v, want %#v", data.Distro, backupHostDistro)
+		}
+		// Older versions read the distro and family from the top level.
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(jsonBody), &fields); err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string]string{"distro": "manjaro", "base_distro": "arch", "distro_version_id": "25.0.1"} {
+			if fields[key] != want {
+				t.Errorf("%s = %v, want %q", key, fields[key], want)
+			}
 		}
 		if data.SystemInfo.Username != "alice" || data.SystemInfo.OS != "linux" {
 			t.Errorf("system info = %+v", data.SystemInfo)
@@ -441,7 +454,7 @@ func TestIntegrationRestoreOldArchiveWithoutKeyParams(t *testing.T) {
 	testutil.WorkDir(t)
 
 	payload, err := json.Marshal(&UnifiedBackupData{
-		BaseDistro:    "arch",
+		Distro:        domain.Distro{BaseDistro: "arch"},
 		EncryptedKeys: map[string]domain.EncryptedKey{"id_ed25519": {OriginalPath: filepath.Join(home, ".ssh", "id_ed25519"), EncryptedData: "c2VjcmV0", Permissions: 0o600}},
 	})
 	if err != nil {
@@ -523,7 +536,7 @@ func craftedRestoreHome(t *testing.T) string {
 // entryName, and checks that the restore fails without writing anything.
 func assertCraftedEntryRejected(t *testing.T, home, entryName string, mustNotExist ...string) {
 	t.Helper()
-	payload, err := json.Marshal(&UnifiedBackupData{BaseDistro: "arch", KeyDerivationParams: testParams()})
+	payload, err := json.Marshal(&UnifiedBackupData{Distro: domain.Distro{BaseDistro: "arch"}, KeyDerivationParams: testParams()})
 	if err != nil {
 		t.Fatal(err)
 	}

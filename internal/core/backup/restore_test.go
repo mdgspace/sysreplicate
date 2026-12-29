@@ -23,11 +23,13 @@ func hashOf(t *testing.T, payload string) string {
 }
 
 func TestExtractBackupData(t *testing.T) {
-	payload, err := json.Marshal(&UnifiedBackupData{Distro: "manjaro", BaseDistro: "arch"})
+	payload, err := json.Marshal(&UnifiedBackupData{Distro: domain.Distro{ID: "manjaro", BaseDistro: "arch"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	valid := string(payload)
+	// Before #46, system_info had distro fields that were always empty.
+	const older = `{"system_info": {"hostname": "old-laptop", "username": "alice", "os": "linux", "distro": "", "base_distro": ""}, "distro": "manjaro", "base_distro": "arch"}`
 
 	tests := []struct {
 		name    string
@@ -38,6 +40,10 @@ func TestExtractBackupData(t *testing.T) {
 			{Name: "integrity.hash", Body: hashOf(t, valid)},
 			{Name: "unified_backup.json", Body: valid},
 			{Name: "dotfiles/.bashrc", Body: "ignored here"},
+		}, ""},
+		{"older archive", []testutil.TarEntry{
+			{Name: "integrity.hash", Body: hashOf(t, older)},
+			{Name: "unified_backup.json", Body: older},
 		}, ""},
 		{"hash after the JSON", []testutil.TarEntry{
 			{Name: "unified_backup.json", Body: valid},
@@ -75,8 +81,8 @@ func TestExtractBackupData(t *testing.T) {
 				if err != nil {
 					t.Fatalf("extractBackupData: %v", err)
 				}
-				if rm.backupData.Distro != "manjaro" || rm.backupData.BaseDistro != "arch" {
-					t.Errorf("parsed %+v", rm.backupData)
+				if want := (domain.Distro{ID: "manjaro", BaseDistro: "arch"}); rm.backupData.Distro != want {
+					t.Errorf("distro = %#v, want %#v", rm.backupData.Distro, want)
 				}
 				return
 			}

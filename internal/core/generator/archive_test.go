@@ -231,9 +231,7 @@ func TestGenerateMetadata(t *testing.T) {
 		"official_packages": {"base", "vim"},
 		"snap_packages":     {"core22"},
 	}
-	data, err := GenerateMetadata(domain.SystemInfo{
-		Hostname: "ignored", Username: "ignored", OS: "linux", Distro: "manjaro", BaseDistro: "arch",
-	}, packages)
+	data, err := GenerateMetadata(domain.Distro{ID: "fedora", BaseDistro: "fedora", VersionID: "41", VariantID: "workstation"}, packages)
 	if err != nil {
 		t.Fatalf("GenerateMetadata: %v", err)
 	}
@@ -243,9 +241,11 @@ func TestGenerateMetadata(t *testing.T) {
 		t.Fatalf("output doesn't parse: %v\n%s", err, data)
 	}
 	want := map[string]any{
-		"os":          "linux",
-		"distro":      "manjaro",
-		"base_distro": "arch",
+		"os":                "linux",
+		"distro":            "fedora",
+		"base_distro":       "fedora",
+		"distro_version_id": "41",
+		"distro_variant_id": "workstation",
 		"packages": map[string]any{
 			"official_packages": []any{"base", "vim"},
 			"snap_packages":     []any{"core22"},

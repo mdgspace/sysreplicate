@@ -214,27 +214,27 @@ func RunDotfileBackup() {
 	fmt.Println("Backup complete!")
 }
 
+// detectDistro reads this system's os-release. It is a variable only so tests
+// can choose the distro; production code never changes it.
+var detectDistro = platform.DetectDistro
+
 func RunPackageReplication() {
-	distro, baseDistro := platform.DetectDistro()
-	if distro == "unknown" && baseDistro == "unknown" {
+	distro := detectDistro()
+	if distro.ID == "unknown" && distro.BaseDistro == "unknown" {
 		log.Println("Failed to fetch the details of your distro")
 		return
 	}
 
-	tui.PrintText([]string{"Distribution:", distro})
-	tui.PrintText([]string{"Built On:", baseDistro})
+	tui.PrintText([]string{"Distribution:", distro.ID})
+	tui.PrintText([]string{"Built On:", distro.BaseDistro})
 
-	packages, err := platform.FetchPackages(baseDistro)
+	packages, err := platform.FetchPackages(distro.BaseDistro)
 	if err != nil {
 		for _, line := range strings.Split(err.Error(), "\n") {
 			log.Println("Warning:", line)
 		}
 	}
-	jsonObj, err := generator.GenerateMetadata(domain.SystemInfo{
-		OS:         "linux",
-		Distro:     distro,
-		BaseDistro: baseDistro,
-	}, packages)
+	jsonObj, err := generator.GenerateMetadata(distro, packages)
 	if err != nil {
 		log.Println("Error marshalling JSON:", err)
 		return
@@ -255,7 +255,7 @@ func RunPackageReplication() {
 		return
 	}
 
-	if err := generator.GenerateInstallScript(baseDistro, packages, nil, domain.ScriptOutputPath); err != nil {
+	if err := generator.GenerateInstallScript(distro.BaseDistro, packages, nil, domain.ScriptOutputPath); err != nil {
 		log.Println("Error generating install script:", err)
 	} else {
 		tui.PrintText([]string{"Script generated successfully at:", domain.ScriptOutputPath})
