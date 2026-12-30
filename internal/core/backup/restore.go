@@ -35,7 +35,8 @@ func NewRestoreManager() *RestoreManager {
 }
 
 // RestoreFromBackup checks the archive, and the passphrase when the backup holds keys, before it writes anything.
-func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase string) error {
+// target is the system being restored on; the install script is built for its family.
+func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase string, target domain.Distro) error {
 	fmt.Printf("Starting system restore from: %s\n", tarballPath)
 
 	err := rm.extractBackupData(tarballPath)
@@ -44,10 +45,12 @@ func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase strin
 	}
 
 	fmt.Printf("Backup created on: %s\n", rm.backupData.Timestamp.Format("2006-01-09 15:04:05"))
-	fmt.Printf("Original system: %s@%s (%s)\n",
+	source := rm.backupData.Distro
+	fmt.Printf("Original system: %s@%s, %s\n",
 		rm.backupData.SystemInfo.Username,
 		rm.backupData.SystemInfo.Hostname,
-		rm.backupData.Distro)
+		source.Description())
+	fmt.Printf("This system: %s\n", target.Description())
 
 	fmt.Println("Restoring SSH/GPG keys...")
 	keys, err := rm.decryptKeys(passphrase)
@@ -65,7 +68,8 @@ func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase strin
 	fmt.Println()
 
 	fmt.Println("Generating package installation script...")
-	if err := rm.generateInstallScript(); err != nil {
+	rm.warnAboutTarget(target)
+	if err := rm.generateInstallScript(target); err != nil {
 		rm.warnf("Package script generation failed: %v", err)
 	}
 	fmt.Println()
@@ -313,15 +317,36 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) (int, error) {
 	return restored, nil
 }
 
-// generateInstallScript creates a script to reinstall packages
-func (rm *RestoreManager) generateInstallScript() error {
+// warnAboutTarget warns about packages that won't install on target as recorded.
+func (rm *RestoreManager) warnAboutTarget(target domain.Distro) {
+	if !isKnownFamily(target.BaseDistro) {
+		rm.warnf("This system's distro family is unknown, so the install script won't install any packages")
+		return
+	}
+	source := rm.backupData.BaseDistro
+	if isKnownFamily(source) && source != target.BaseDistro {
+		rm.warnf("The backup is from the %s family and this system is %s. Package names aren't translated, so packages named differently here won't install; the script lists them at the end", source, target.BaseDistro)
+	}
+	if target.BaseDistro != "arch" && len(generator.SkippedAURPackages(rm.backupData.Packages)) > 0 {
+		rm.warnf("AUR packages are skipped, since the AUR is only for Arch-based distros; the script lists them at the end")
+	}
+}
+
+// isKnownFamily reports whether family names one; DetectDistro gives "unknown"
+// for the rest, and a damaged archive may give "".
+func isKnownFamily(family string) bool {
+	return family != "" && family != "unknown"
+}
+
+// generateInstallScript writes the script that reinstalls packages on target.
+func (rm *RestoreManager) generateInstallScript(target domain.Distro) error {
 	scriptPath := domain.RestoreScriptPath
 
 	if err := os.MkdirAll(filepath.Dir(scriptPath), 0750); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	return generator.GenerateInstallScript(rm.backupData.BaseDistro, rm.backupData.Packages, rm.backupData.Automation, scriptPath)
+	return generator.GenerateInstallScript(target.BaseDistro, rm.backupData.Packages, rm.backupData.Automation, scriptPath)
 }
 
 // decryptData decrypts base64 encoded data using AES-GCM

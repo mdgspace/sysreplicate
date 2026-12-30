@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -46,8 +47,7 @@ func craftUnifiedBackup(t *testing.T, home string) string {
 			"id_ed25519": {OriginalPath: keyPath, KeyType: "ssh", EncryptedData: encrypted, Permissions: 0o600},
 		},
 		Packages:            map[string][]string{"official_packages": {"vim"}},
-		Distro:              "manjaro",
-		BaseDistro:          "arch",
+		Distro:              domain.Distro{ID: "manjaro", BaseDistro: "arch"},
 		KeyDerivationParams: params,
 	}
 	payload, err := json.MarshalIndent(data, "", "  ")
@@ -75,13 +75,16 @@ func TestIntegrationRunRestore(t *testing.T) {
 	testutil.Umask(t, 0o022)
 	home := testutil.FakeHome(t)
 	testutil.WorkDir(t)
+	useDistro(t, domain.Distro{ID: "endeavouros", BaseDistro: "arch"})
 	archive := craftUnifiedBackup(t, home)
 
 	// Answers to: tarball path, overwrite confirmation, passphrase.
 	stdout, _ := runWithIO(t, archive+"\ny\n"+testPassphrase+"\n", RunRestore)
 
-	if !strings.Contains(stdout, "System restore completed successfully!") {
-		t.Errorf("restore didn't finish:\n%s", stdout)
+	for _, want := range []string{"This system: endeavouros (arch family)", "System restore completed successfully!"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output has no %q:\n%s", want, stdout)
+		}
 	}
 	if got := testutil.ReadFile(t, filepath.Join(home, ".ssh", "id_ed25519")); got != privateKey {
 		t.Errorf("key restored as %q", got)
@@ -102,6 +105,7 @@ func TestIntegrationRunRestoreBannerDate(t *testing.T) {
 
 	home := testutil.FakeHome(t)
 	testutil.WorkDir(t)
+	useDistro(t, domain.Distro{ID: "arch", BaseDistro: "arch"})
 	archive := craftUnifiedBackup(t, home) // made on 2026-12-23 at 10:30:00 UTC
 
 	stdout, _ := runWithIO(t, archive+"\ny\n"+testPassphrase+"\n", RunRestore)
@@ -210,5 +214,43 @@ func TestIntegrationMenuDotfileBackup(t *testing.T) {
 	entries := testutil.TarEntryMap(t, domain.DotfileOutputPath)
 	if entries[".bashrc"].Body != bashrc {
 		t.Errorf("archive .bashrc = %q, want %q", entries[".bashrc"].Body, bashrc)
+	}
+}
+
+// useDistro makes detectDistro report distro for one test.
+func useDistro(t *testing.T, distro domain.Distro) {
+	t.Helper()
+	saved := detectDistro
+	detectDistro = func() domain.Distro { return distro }
+	t.Cleanup(func() { detectDistro = saved })
+}
+
+func TestIntegrationRunPackageReplication(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	testutil.WorkDir(t)
+	useDistro(t, domain.Distro{ID: "fedora", BaseDistro: "fedora", VersionID: "41", VariantID: "workstation"})
+	testutil.FakePATH(t, map[string]string{"dnf": "#!/bin/sh\nprintf 'vim\\ngit\\n'\n"})
+
+	stdout, stderr := runWithIO(t, "", RunPackageReplication)
+
+	var info map[string]any
+	if err := json.Unmarshal([]byte(testutil.ReadFile(t, domain.JsonOutputPath)), &info); err != nil {
+		t.Fatalf("package.json doesn't parse: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	want := map[string]any{
+		"os":                "linux",
+		"distro":            "fedora",
+		"base_distro":       "fedora",
+		"distro_version_id": "41",
+		"distro_variant_id": "workstation",
+		"packages":          map[string]any{"official_packages": []any{"git", "vim"}},
+	}
+	if !reflect.DeepEqual(info, want) {
+		t.Errorf("package.json = %v\nwant %v", info, want)
+	}
+	if script := testutil.ReadFile(t, domain.ScriptOutputPath); !strings.Contains(script, `if ! sudo dnf install -y "$@"; then`) {
+		t.Errorf("setup.sh doesn't install with dnf:\n%s", script)
 	}
 }

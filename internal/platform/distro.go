@@ -44,19 +44,22 @@ func resolveBaseDistro(candidates []string) string {
 	return ""
 }
 
+// extractField returns the value on the first line that starts with prefix,
+// without surrounding spaces or quotes, or "" if no line does.
 func extractField(data, prefix string) string {
-	lines := strings.Split(data, "\n")
-	for _, line := range lines {
-		if strings.HasPrefix(line, prefix) {
-			return strings.Trim(strings.SplitN(line, "=", 2)[1], `"`)
+	for _, line := range strings.Split(data, "\n") {
+		if value, found := strings.CutPrefix(line, prefix); found {
+			return strings.Trim(strings.TrimSpace(value), `"'`)
 		}
 	}
 	return ""
 }
 
-// osReleaseFiles are the files readOSRelease tries, in order. It is a variable
-// only so tests can point it at fixtures; production code never changes it.
-var osReleaseFiles = []string{domain.OsReleasePath, "/etc/lsb-release", "/etc/issue"}
+// osReleaseFiles are the files readOSRelease tries, in order. The os-release
+// spec reads /usr/lib/os-release when /etc/os-release is missing. It is a
+// variable only so tests can point it at fixtures; production code never
+// changes it.
+var osReleaseFiles = []string{domain.OsReleasePath, "/usr/lib/os-release", "/etc/lsb-release", "/etc/issue"}
 
 func readOSRelease() (string, error) {
 	for _, p := range osReleaseFiles {
@@ -69,25 +72,30 @@ func readOSRelease() (string, error) {
 	return "", os.ErrNotExist
 }
 
-// DetectDistro returns the distro name and the base distro for package management.
-func DetectDistro() (string, string) {
+// DetectDistro returns what os-release says about this system. ID and
+// BaseDistro are "unknown" when no file can be read, and BaseDistro is
+// "unknown" when no ID or ID_LIKE entry is a known family.
+func DetectDistro() domain.Distro {
 	data, err := readOSRelease()
 	if err != nil {
-		return "unknown", "unknown"
+		return domain.Distro{ID: "unknown", BaseDistro: "unknown"}
 	}
 
-	distro := normalizeDistro(extractField(data, "ID="))
-	idLike := extractField(data, "ID_LIKE=")
-
-	candidates := []string{distro}
-	candidates = append(candidates, strings.Fields(idLike)...)
+	id := normalizeDistro(extractField(data, "ID="))
+	candidates := []string{id}
+	candidates = append(candidates, strings.Fields(extractField(data, "ID_LIKE="))...)
 
 	baseDistro := resolveBaseDistro(candidates)
 	if baseDistro == "" {
 		baseDistro = "unknown"
 	}
 
-	return distro, baseDistro
+	return domain.Distro{
+		ID:         id,
+		BaseDistro: baseDistro,
+		VersionID:  extractField(data, "VERSION_ID="),
+		VariantID:  extractField(data, "VARIANT_ID="),
+	}
 }
 
 func IsImmutableDistro() bool {

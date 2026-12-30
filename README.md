@@ -15,7 +15,7 @@ Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Wind
 - Restore puts keys and config files back, then **writes a shell script** for packages and your services and cron jobs. It does not install packages for you.
 - Linux flavours are grouped into **9 families** (Debian-like, Arch-like, and so on) so Ubuntu and Mint both use `apt`.
 - Generated files go to `dist/` in the folder you run it from (gitignored in this repo). Restore overwrites files in your home folder after a single `y`.
-- **30** Go source files and **18** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
+- **30** Go source files and **19** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
 
 ## Table of contents
 
@@ -86,11 +86,11 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Constraint.** There are dozens of Linux names (Pop, Endeavour, Rocky). Teaching the program a unique install command for each one does not scale. Pop!_OS should still use `apt`.
 
-**How it works.** It reads `/etc/os-release`, then a fallback list (`ID_LIKE`). Twenty names collapse to **nine families**. Ubuntu and Mint both become `debian`. Install scripts use the **family** command of the system that was backed up, not the pretty name. Code: `internal/platform/distro.go`.
+**How it works.** It reads `/etc/os-release` (or `/usr/lib/os-release`), then a fallback list (`ID_LIKE`). Twenty names collapse to **nine families**. Ubuntu and Mint both become `debian`. A backup records the distro, its family, version and variant. Restore checks which distro it runs on and writes the install script with **that** family’s command, not the old one’s, and not one per pretty name. Code: `internal/platform/distro.go`, `internal/core/backup/restore.go`. Details: [`docs/context/distro-detection.md`](docs/context/distro-detection.md).
 
 **Analogy.** Airline alliances: you follow the alliance boarding rules, not a unique ritual per paint job.
 
-**Limits.** The script uses the package manager of the distro the backup was made on, not the one you restore on, so an Ubuntu backup restored on Fedora writes `apt-get` lines that all fail (the script continues). Package **names** are not translated either. Every family records only the packages you chose, by name, so the install lines work when you restore on the same family (except NixOS: its install lines use the wrong channel name, and Nix package names aren’t always the attribute names `nix-env -iA` needs). Silverblue-style systems (read-only OS, updates like Git for binaries) get a warning; the script is still ordinary `dnf`/`apt`. See [OSTree](https://en.wikipedia.org/wiki/OSTree).
+**Limits.** Package **names** are not translated. An Ubuntu backup restored on Fedora installs with `dnf`; names that are the same on both (`git`, `vim`) install, the rest fail and are listed when the script ends, and the restore warns about it. AUR packages are only installed on Arch-based systems; elsewhere they are listed. Flatpak apps and snaps install on any family. Every family records only the packages you chose, by name, so the install lines work when you restore on the same family (except NixOS: its install lines use the wrong channel name, and Nix package names aren’t always the attribute names `nix-env -iA` needs). Silverblue-style systems (read-only OS, updates like Git for binaries) get a warning when you back up; restoring onto one still writes an ordinary `dnf`/`apt` script. See [OSTree](https://en.wikipedia.org/wiki/OSTree).
 
 **Read next.** [os-release(5)](https://www.freedesktop.org/software/systemd/man/250/os-release.html) — `ID` vs `ID_LIKE`.
 
@@ -167,7 +167,7 @@ chmod +x dist/restored_packages_install.sh
 
 The script ends with a list of any packages it couldn't install.
 
-Use the same username on the new machine: keys are written back to their old absolute paths (such as `/home/olduser/.ssh/id_ed25519`), while dotfiles go to your current home. Cross-distro package names will miss. Prefer a **full** backup if you want menu restore — key-only tarballs are not wired up yet.
+Use the same username on the new machine: keys are written back to their old absolute paths (such as `/home/olduser/.ssh/id_ed25519`), while dotfiles go to your current home. On another family, packages named differently there will miss: the restore warns, and the script lists them. Prefer a **full** backup if you want menu restore — key-only tarballs are not wired up yet.
 
 ## 5. Configuration
 
@@ -212,7 +212,7 @@ AGENTS.md                    # architecture and rules for contributors and AI ag
 .github/                     # CI workflows + Dependabot
 ```
 
-30 Go source files and 18 test files. No Docker or LICENSE on `main`.
+30 Go source files and 19 test files. No Docker or LICENSE on `main`.
 
 ## 7. Interfaces
 
@@ -253,7 +253,7 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 | nixos | nixos | `nix-env` |
 | gentoo | gentoo | `emerge` |
 
-Flatpak and Snap lists are recorded only when the program is installed. When the script needs yay, Flatpak or snapd and it's missing, it installs it first (snapd comes from the AUR on Arch). If that fails, it skips that source and lists its packages.
+Flatpak and Snap lists are recorded only when the program is installed. When the script needs yay, Flatpak or snapd and it's missing, it installs it first (on Arch, snapd comes from your repos or the AUR, so yay may be set up for it too). If that fails, it skips that source and lists its packages. The install command is the one for the family you restore on; AUR packages are listed instead of installed on families other than Arch.
 
 ## 9. Testing
 
@@ -303,6 +303,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #45 | Every family records only the packages you chose, by name; a list that can’t be read is a warning instead of error text saved as package names |
 | PR #44 | The install script finishes on plain Arch: it installs each source in one batch, sets up yay from the AUR when needed, skips Flatpak and Snap when the old system had neither, and lists the packages that failed |
 | PR #39 | Services and cron jobs back up and restore: each enabled unit once, files unpacked beside the script, only enabled units enabled |
 | PR #38 | Every file in `~/.ssh` and `~/.gnupg` backed up, including the GnuPG public keyring |
@@ -355,9 +356,9 @@ What can still be built **in this repository**.
 
 **Restore merge or replace?** Replace, after `y`.
 
-**Ubuntu packages on Arch?** The script still calls `apt-get`, the Ubuntu package manager, so every package fails and ends up in the list at the end. See [§2.3](#23-map-to-a-family-not-a-clone).
+**Ubuntu packages on Arch?** The script installs them with `pacman`. Names that are the same on both install; the rest fail and end up in the list at the end, and the restore warns about it before you run anything. See [§2.3](#23-map-to-a-family-not-a-clone).
 
-**Some packages didn't install?** The script lists them at the end and exits with status 1. A package may have been renamed or dropped, or come from a repository the new system doesn't have yet; install those by hand. AUR packages need the script run as yourself, not with `sudo`.
+**Some packages didn't install?** The script lists them at the end and exits with status 1. A package may have been renamed or dropped, or come from a repository the new system doesn't have yet; install those by hand. AUR packages, and snapd on plain Arch, need the script run as yourself, not with `sudo`.
 
 **A “Warning: listing …” line during backup?** That package list couldn’t be read: its tool is missing or failed, and the line says why. That list isn’t in the archive; everything else is.
 

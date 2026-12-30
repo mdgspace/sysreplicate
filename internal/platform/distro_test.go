@@ -3,7 +3,10 @@ package platform
 import (
 	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"github.com/mdgspace/sysreplicate/internal/domain"
 )
 
 // useOSRelease points readOSRelease at the given files for one test.
@@ -105,6 +108,8 @@ func TestExtractField(t *testing.T) {
 		"VARIANT_ID=\n" +
 		"  INDENTED=yes\n" +
 		"URL=\"https://example.org/?a=b\"\n" +
+		"VERSION_ID=\"40\"\r\n" +
+		"VERSION_CODENAME='noble'\n" +
 		"ID=second\n"
 
 	tests := []struct {
@@ -116,6 +121,8 @@ func TestExtractField(t *testing.T) {
 		{"ID_LIKE=", "rhel centos"},
 		{"VARIANT_ID=", ""},
 		{"URL=", "https://example.org/?a=b"}, // only the first = splits
+		{"VERSION_ID=", "40"},                // quotes go even before a CR
+		{"VERSION_CODENAME=", "noble"},       // os-release allows single quotes too
 		{"INDENTED=", ""},                    // the prefix must start the line
 		{"MISSING=", ""},
 	}
@@ -128,44 +135,49 @@ func TestExtractField(t *testing.T) {
 
 func TestDetectDistro(t *testing.T) {
 	tests := []struct {
-		file       string
-		wantDistro string
-		wantBase   string
+		file string
+		want domain.Distro
 	}{
-		{"arch", "arch", "arch"},
-		{"manjaro", "manjaro", "arch"},
-		{"endeavouros", "endeavouros", "arch"},
-		{"steamos", "steamos", "arch"},
-		{"debian", "debian", "debian"},
-		{"ubuntu", "ubuntu", "debian"},
-		{"linuxmint", "linuxmint", "debian"},
-		{"pop", "pop", "debian"},
-		{"zorin", "zorin", "debian"},
-		{"fedora", "fedora", "fedora"},
-		{"silverblue", "fedora", "fedora"},
-		{"kinoite", "fedora", "fedora"},
-		{"rhel", "rhel", "rhel"},
-		{"centos", "centos", "rhel"},
-		{"rocky", "rocky", "rhel"},
-		{"almalinux", "almalinux", "rhel"},
-		{"void", "void", "void"},
-		{"opensuse-tumbleweed", "opensuse-tumbleweed", "opensuse"},
-		{"opensuse-leap", "opensuse-leap", "opensuse"},
-		{"opensuse-microos", "opensuse-microos", "opensuse"},
-		{"alpine", "alpine", "alpine"},
-		{"nixos", "nixos", "nixos"},
-		{"gentoo", "gentoo", "gentoo"},
-		{"solus", "solus", "unknown"},
-		{"crlf", "arch", "arch"},
+		{"arch", domain.Distro{ID: "arch", BaseDistro: "arch"}},
+		{"manjaro", domain.Distro{ID: "manjaro", BaseDistro: "arch"}},
+		{"endeavouros", domain.Distro{ID: "endeavouros", BaseDistro: "arch"}},
+		{"steamos", domain.Distro{ID: "steamos", BaseDistro: "arch", VariantID: "steamdeck"}},
+		{"debian", domain.Distro{ID: "debian", BaseDistro: "debian", VersionID: "12"}},
+		{"ubuntu", domain.Distro{ID: "ubuntu", BaseDistro: "debian", VersionID: "24.04"}},
+		{"linuxmint", domain.Distro{ID: "linuxmint", BaseDistro: "debian", VersionID: "22"}},
+		{"pop", domain.Distro{ID: "pop", BaseDistro: "debian", VersionID: "22.04"}},
+		{"zorin", domain.Distro{ID: "zorin", BaseDistro: "debian", VersionID: "17"}},
+		{"fedora", domain.Distro{ID: "fedora", BaseDistro: "fedora", VersionID: "40", VariantID: "workstation"}},
+		{"silverblue", domain.Distro{ID: "fedora", BaseDistro: "fedora", VersionID: "40", VariantID: "silverblue"}},
+		{"kinoite", domain.Distro{ID: "fedora", BaseDistro: "fedora", VersionID: "40", VariantID: "kinoite"}},
+		{"rhel", domain.Distro{ID: "rhel", BaseDistro: "rhel", VersionID: "9.4"}},
+		{"centos", domain.Distro{ID: "centos", BaseDistro: "rhel", VersionID: "9"}},
+		{"rocky", domain.Distro{ID: "rocky", BaseDistro: "rhel", VersionID: "9.4"}},
+		{"almalinux", domain.Distro{ID: "almalinux", BaseDistro: "rhel", VersionID: "9.4"}},
+		{"void", domain.Distro{ID: "void", BaseDistro: "void"}},
+		{"opensuse-tumbleweed", domain.Distro{ID: "opensuse-tumbleweed", BaseDistro: "opensuse", VersionID: "20240801"}},
+		{"opensuse-leap", domain.Distro{ID: "opensuse-leap", BaseDistro: "opensuse", VersionID: "15.6"}},
+		{"opensuse-microos", domain.Distro{ID: "opensuse-microos", BaseDistro: "opensuse", VersionID: "20240801", VariantID: "container-host"}},
+		{"alpine", domain.Distro{ID: "alpine", BaseDistro: "alpine", VersionID: "3.20.2"}},
+		{"nixos", domain.Distro{ID: "nixos", BaseDistro: "nixos", VersionID: "24.05"}},
+		{"gentoo", domain.Distro{ID: "gentoo", BaseDistro: "gentoo", VersionID: "2.15"}},
+		{"solus", domain.Distro{ID: "solus", BaseDistro: "unknown", VersionID: "4.5"}},
+		{"crlf", domain.Distro{ID: "arch", BaseDistro: "arch", VariantID: "silverblue"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
 			useOSRelease(t, fixture(tt.file))
-			distro, base := DetectDistro()
-			if distro != tt.wantDistro || base != tt.wantBase {
-				t.Errorf("DetectDistro() = (%q, %q), want (%q, %q)", distro, base, tt.wantDistro, tt.wantBase)
+			if got := DetectDistro(); got != tt.want {
+				t.Errorf("DetectDistro() = %#v, want %#v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestOSReleaseFiles(t *testing.T) {
+	want := []string{"/etc/os-release", "/usr/lib/os-release", "/etc/lsb-release", "/etc/issue"}
+	if !slices.Equal(osReleaseFiles, want) {
+		t.Errorf("osReleaseFiles = %q, want %q", osReleaseFiles, want)
 	}
 }
 
@@ -174,17 +186,15 @@ func TestDetectDistroFallbacks(t *testing.T) {
 
 	t.Run("first readable file wins", func(t *testing.T) {
 		useOSRelease(t, missing, fixture("debian"), fixture("arch"))
-		distro, base := DetectDistro()
-		if distro != "debian" || base != "debian" {
-			t.Errorf("DetectDistro() = (%q, %q), want (debian, debian)", distro, base)
+		if got := DetectDistro(); got.ID != "debian" || got.BaseDistro != "debian" {
+			t.Errorf("DetectDistro() = %#v, want debian", got)
 		}
 	})
 
 	t.Run("no readable file", func(t *testing.T) {
 		useOSRelease(t, missing, missing+"-too")
-		distro, base := DetectDistro()
-		if distro != "unknown" || base != "unknown" {
-			t.Errorf("DetectDistro() = (%q, %q), want (unknown, unknown)", distro, base)
+		if got, want := DetectDistro(), (domain.Distro{ID: "unknown", BaseDistro: "unknown"}); got != want {
+			t.Errorf("DetectDistro() = %#v, want %#v", got, want)
 		}
 	})
 
@@ -192,9 +202,8 @@ func TestDetectDistroFallbacks(t *testing.T) {
 		// Documented in AGENTS.md §4.6: lsb-release has no ID= line, so the
 		// distro is empty and the family unknown.
 		useOSRelease(t, missing, fixture("lsb-release"))
-		distro, base := DetectDistro()
-		if distro != "" || base != "unknown" {
-			t.Errorf("DetectDistro() = (%q, %q), want (\"\", unknown)", distro, base)
+		if got, want := DetectDistro(), (domain.Distro{BaseDistro: "unknown"}); got != want {
+			t.Errorf("DetectDistro() = %#v, want %#v", got, want)
 		}
 	})
 }

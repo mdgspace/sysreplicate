@@ -1,17 +1,46 @@
 package domain
 
 import (
+	"fmt"
 	"os"
+	"strings"
 	"time"
-	// "github.com/mdgspace/sysreplicate/system/output"
 )
 
 type SystemInfo struct {
-	Hostname   string `json:"hostname"`
-	Username   string `json:"username"`
-	OS         string `json:"os"`
-	Distro     string `json:"distro"`
+	Hostname string `json:"hostname"`
+	Username string `json:"username"`
+	OS       string `json:"os"`
+}
+
+// Distro is what os-release says about a system. BaseDistro is the family
+// whose package manager it uses, such as "debian" for Ubuntu. ID and BaseDistro
+// keep the JSON names archives have always used.
+type Distro struct {
+	ID         string `json:"distro"`
 	BaseDistro string `json:"base_distro"`
+	VersionID  string `json:"distro_version_id,omitempty"`
+	VariantID  string `json:"distro_variant_id,omitempty"`
+}
+
+// Description describes d for messages, such as "fedora 41 workstation
+// (fedora family)". It isn't String, which embedding would promote onto
+// structs that hold a Distro and hide their other fields when printed.
+func (d Distro) Description() string {
+	var name []string
+	for _, part := range []string{d.ID, d.VersionID, d.VariantID} {
+		if part != "" {
+			name = append(name, part)
+		}
+	}
+	if len(name) == 0 {
+		name = []string{"unknown"}
+	}
+	family := d.BaseDistro
+	if family == "" {
+		family = "unknown"
+	}
+	return fmt.Sprintf("%s (%s family)", strings.Join(name, " "), family)
 }
 
 type KeyDerivationParams struct {

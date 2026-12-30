@@ -17,15 +17,16 @@ import (
 
 // all backup information in one structure
 type UnifiedBackupData struct {
-	Timestamp           time.Time                      `json:"timestamp"`
-	SystemInfo          domain.SystemInfo              `json:"system_info"`
-	EncryptedKeys       map[string]domain.EncryptedKey `json:"encrypted_keys"`
-	Dotfiles            []domain.Dotfile               `json:"dotfiles"`
-	Packages            map[string][]string            `json:"packages"`
-	Automation          *domain.AutomationData         `json:"automation"`
-	Distro              string                         `json:"distro"`
-	BaseDistro          string                         `json:"base_distro"`
-	KeyDerivationParams *domain.KeyDerivationParams    `json:"key_derivation_params,omitempty"`
+	Timestamp     time.Time                      `json:"timestamp"`
+	SystemInfo    domain.SystemInfo              `json:"system_info"`
+	EncryptedKeys map[string]domain.EncryptedKey `json:"encrypted_keys"`
+	Dotfiles      []domain.Dotfile               `json:"dotfiles"`
+	Packages      map[string][]string            `json:"packages"`
+	Automation    *domain.AutomationData         `json:"automation"`
+	// The distro the backup was made on. Embedded, so its fields sit at the
+	// top level of the JSON, where archives have always had them.
+	domain.Distro
+	KeyDerivationParams *domain.KeyDerivationParams `json:"key_derivation_params,omitempty"`
 }
 
 // complete system backup
@@ -65,10 +66,10 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 		username = os.Getenv("USERNAME")
 	}
 
-	distro, baseDistro := detectDistro()
-	packages, fetchErr := platform.FetchPackages(baseDistro)
+	distro := detectDistro()
+	packages, fetchErr := platform.FetchPackages(distro.BaseDistro)
 
-	fmt.Printf("Detected distro: %s (%s)\n", distro, baseDistro)
+	fmt.Printf("Detected distro: %s\n", distro.Description())
 	if fetchErr != nil {
 		for _, line := range strings.Split(fetchErr.Error(), "\n") {
 			fmt.Println("Warning:", line)
@@ -95,7 +96,6 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 		KeyDerivationParams: keyParams,
 		Packages:            packages,
 		Distro:              distro,
-		BaseDistro:          baseDistro,
 	}
 
 	// 1. Backup SSH/GPG keys

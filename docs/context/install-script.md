@@ -4,13 +4,13 @@
 |---|---|
 | Feature IDs | RST-03, PKG-02 (setting up yay), EXP-01 (the script itself) |
 | Status | Partial |
-| Code | `internal/core/generator/scripts.go`: `GenerateInstallScript`, `scriptHeader`, `failureSummary`, `writePackages`, `packageNames`, `looksLikeOption`, `writeInstall`, `writeManagerSection`, `writeAUR`, `isYay`, `yaySetup`, `writeFlatpak`, `groupByRemote`, `writeSnap`; `internal/platform/packages.go`: `FetchPackages` (see [`package-lists.md`](package-lists.md)); `internal/util/shell.go`: `ShellQuote`; `internal/domain/constants.go`: the install commands |
+| Code | `internal/core/generator/scripts.go`: `GenerateInstallScript`, `scriptHeader`, `failureSummary`, `writePackages`, `packageNames`, `looksLikeOption`, `writeInstall`, `writeManagerSection`, `writeSetup`, `writeAUR`, `isYay`, `yayManager`, `yaySetup`, `writeFlatpak`, `groupByRemote`, `writeSnap`, `archSnapdSetup`, `SkippedAURPackages`; `internal/platform/packages.go`: `FetchPackages` (see [`package-lists.md`](package-lists.md)); `internal/util/shell.go`: `ShellQuote`; `internal/domain/constants.go`: the install commands |
 | Introduced in | Before this file existed; reworked in #44 |
-| Last updated | 2026-12-28 |
+| Last updated | 2026-12-29 |
 
 ## Summary
 
-Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `dist/setup.sh`. The script reinstalls the packages recorded at backup time: the family's official packages, AUR packages through yay, Flatpak apps and snaps. After restore it also brings back services and cron. The user runs it as themselves, and it calls `sudo` where needed. It keeps going when a step fails, ends with the list of packages that didn't install, and then exits with status 1.
+Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `dist/setup.sh`. The script reinstalls the packages recorded at backup time, with the package manager of the system it is built for: the official packages, AUR packages through yay, Flatpak apps and snaps. After restore it also brings back services and cron. The user runs it as themselves, and it calls `sudo` where needed. It keeps going when a step fails, ends with the list of packages that didn't install, and then exits with status 1.
 
 ## Scope
 
@@ -24,7 +24,7 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 **Out of scope**
 - The services and cron section: [`automation.md`](automation.md).
 - Which packages are listed at backup time: [`package-lists.md`](package-lists.md).
-- Using the new system's package manager instead of the old one's (TR-01; #42).
+- Which family the script is built for: [`distro-detection.md`](distro-detection.md).
 - Translating package names between families (TR-02 to TR-06).
 - Flatpak remotes, user installs and permission overrides (PKG-05); snap channels and classic confinement (PKG-06); repositories (PKG-03).
 - Reviewing the plan before it runs (EXP-01, PLN-01).
@@ -33,12 +33,12 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 
 1. `GenerateInstallScript` creates the script file and builds the whole script in memory. If there are services or cron files, it writes them beside the script (see [`automation.md`](automation.md)), then writes the script in one go. If any of this fails, it deletes the half-written script.
 2. The header (`scriptHeader`) is `#!/bin/bash`, a banner, an empty `failed` string and the `add_failed` function, which appends one line per package to it. The script is POSIX sh and has no `set -e`.
-3. `writePackages` picks the family's install command (`officialInstallCmd`). For an unknown family it prints a message and leaves out every package section. `packageNames` trims names and drops blank ones and ones that start with `-` (`looksLikeOption`). A source with no names left is left out.
+3. `writePackages` picks the family's install command (`officialInstallCmd`). Restore passes the family of the system being restored on, and menu 3 the current system's. For an unknown family it prints a message and leaves out every package section. `packageNames` trims names and drops blank ones and ones that start with `-` (`looksLikeOption`). A source with no names left is left out.
 4. Each section installs its names through `writeInstall`. A single name becomes `cmd 'name' || add_failed 'name'`. Two or more become the positional parameters (`set -- 'a' 'b'`): one call installs them all, and if it fails, the script prints "Installing them one at a time..." and tries each name on its own, passing failures to `add_failed`.
 5. The AUR, Flatpak and Snap sections go through `writeManagerSection`. If the manager's command is missing, the script runs its setup lines. If the command is still missing after that, it prints "Skipped … packages" and passes every name in the section to `add_failed`. Otherwise it installs.
-   - **AUR:** when run as root, the script skips this section and lists the packages. Otherwise `yaySetup` tries `pacman -S yay` first. If that fails, it builds `yay-bin` from the AUR: it installs `git` and `base-devel`, clones into a `mktemp -d` folder, runs `makepkg -si` there, and removes the folder afterwards. yay's own packages (`yay`, `yay-bin`, `yay-git`) are left out of the install (`isYay`).
+   - **AUR:** on a family other than `arch`, the section is replaced by "Skipped AUR packages: the AUR is only for Arch-based distros." and the names go on the failed list, except yay's own builds and, when there are snaps, snapd (`SkippedAURPackages`). When run as root, the script skips this section and lists the packages. Otherwise `yaySetup` tries `pacman -S yay` first. If that fails, it builds `yay-bin` from the AUR: it installs `git` and `base-devel`, clones into a `mktemp -d` folder, runs `makepkg -si` there, and removes the folder afterwards. yay's own packages (`yay`, `yay-bin`, `yay-git`) are left out of the install (`isYay`).
    - **Flatpak:** the family command installs `flatpak`. `groupByRemote` splits each `remote<TAB>app` entry from `flatpak list`, and each remote gets one batch.
-   - **Snap:** the family command (yay on Arch) installs `snapd`. Whenever `snap` is there, the script enables `snapd.socket` and waits for snapd to finish seeding before installing snaps.
+   - **Snap:** the family command installs `snapd`. On Arch, `archSnapdSetup` tries `pacman -S snapd` first, since Manjaro's repos carry it, then installs it with yay. It sets yay up first with `yaySetup` when there was no AUR section; after one, yay is either there or couldn't be set up, so it isn't tried again. As root, the yay step is skipped with a message. Whenever `snap` is there, the script enables `snapd.socket` and waits for snapd to finish seeding before installing snaps.
 6. After restore, the services and cron commands follow.
 7. The script ends with `failureSummary`: when `failed` isn't empty, it prints the list and exits with 1.
 
@@ -72,8 +72,8 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 
 ### D5. snapd on Arch comes from the AUR through yay
 
-- **Decision:** on Arch, snapd is installed with `yay -S --needed --noconfirm snapd`. Whenever `snap` is there, the script starts snapd before installing snaps, not only right after installing snapd itself.
-- **Why:** snapd isn't in Arch's official repos, so `pacman -S snapd` always failed. Someone who used snaps on Arch usually has snapd in their AUR list too, and the AUR section runs first, so snapd is often already there when the Snap section starts. Installing it doesn't start it on Arch, and `snap install` can't reach a snapd that isn't running. Enabling the socket and waiting for seeding do nothing when snapd is already up.
+- **Decision:** on Arch, the script tries `pacman -S snapd`, then `yay -S --needed --noconfirm snapd`, after setting yay up the same way the AUR section does if there was no AUR section. As root, the yay step is skipped. Whenever `snap` is there, the script starts snapd before installing snaps, not only right after installing snapd itself.
+- **Why:** snapd isn't in Arch's official repos, so `pacman -S snapd` alone failed on plain Arch, while Manjaro carries it, signed and maintained, as it does yay. Without AUR packages nothing set yay up, so the snaps were skipped: on every restore from another family onto Arch, and whenever snapd came from Manjaro's repos and the new system is plain Arch. makepkg refuses to run as root. Someone who used snaps on Arch usually has snapd in their AUR list too, and the AUR section runs first, so snapd is often already there when the Snap section starts. Installing it doesn't start it on Arch, and `snap install` can't reach a snapd that isn't running. Enabling the socket and waiting for seeding do nothing when snapd is already up.
 
 ### D6. Flatpak and Snap are left out when the old system didn't use them
 
@@ -117,21 +117,20 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 
 ## Intentional limitations (not bugs)
 
-- The script uses the commands of the family that was backed up, not the new system's. That is AGENTS.md §5's first known bug, fixed by TR-01 (#42).
 - The retry runs after any failed batch, including one caused by a wrong `sudo` password or no network. Every package is then tried on its own and listed.
 - Flatpak apps install system-wide with `sudo`, from the remote they came from. The remote must already exist on the new system: Arch's `flatpak` package adds Flathub, but Debian's doesn't (PKG-05).
 - Snaps install without their channel or `--classic`, so classic snaps fail and are listed (PKG-06).
 - The snapd setup enables `snapd.socket`, which assumes systemd.
 - An unknown family leaves out every package section, Flatpak and Snap included, because there is no command to install `flatpak` or `snapd`.
 - Failures in the services and cron steps aren't added to the list. Those commands print their own errors.
-- On Arch, snapd comes through yay. If yay is missing and there are no AUR packages to set it up, the snaps are skipped and listed. That happens, for example, when snapd came from Manjaro's repos and the new system is plain Arch.
+- On Arch, the script run as root can't build snapd, so snaps are skipped and listed unless snapd is already there or in the repos, as on Manjaro.
+- On a family other than Arch, AUR packages are listed as not installed, even ones that exist in the new family's repos under the same name.
 - Interrupting the script during the yay build leaves the build folder in `$TMPDIR`.
 
 ## Left for later
 
 | Item | Why not now | VISION ID / where it would go |
 |---|---|---|
-| Use the new system's package manager and warn when the families differ | Needs target detection at restore | TR-01, #42 |
 | Add Flatpak remotes, user installs and overrides | Needs the remotes recorded at backup | PKG-05 |
 | Snap channels and `--classic` | Needs them recorded at backup | PKG-06 |
 | Show the plan and a dry run before anything runs | Part of the plan engine | EXP-01, PLN-01 |
@@ -140,7 +139,6 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 
 ## Known issues
 
-- The script uses the old system's package manager (AGENTS.md §5; #42).
 - On NixOS, official packages install as `nixpkgs.<name>`, but NixOS's default channel is named `nixos`, the recorded names aren't always attribute names (`bash-interactive` is `bashInteractive`; see [`package-lists.md`](package-lists.md)), and the Flatpak and snapd setup lines use bare names. This predates this file; the NixOS package handling is replaced in Phase 1.
 
 ## Edge cases handled
@@ -154,6 +152,8 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 - Names, remotes or app IDs that start with `-`: left out, so they can't act as options.
 - yay's own package in the AUR list: left out of the install; if that was the only AUR package, the section just sets yay up.
 - snapd installed by the official or AUR section: started before the snaps install.
+- snapd needed on Arch: from the repos where they carry it; otherwise yay is set up first when there were no AUR packages, and isn't tried a second time when the AUR section couldn't set it up.
+- AUR packages restored on another family: listed, and yay is never set up. yay's own builds aren't listed, nor snapd when the Snap section installs it.
 - The script run with `sh` (dash, BusyBox ash): works, because the script is POSIX sh.
 - A yay build that fails part-way, or a `mktemp` that fails: the build folder is removed (or never made), and the AUR packages are listed.
 - A Flatpak entry without a remote: installed from any remote.
@@ -173,10 +173,10 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 
 ## Testing
 
-- `internal/core/generator/scripts_test.go`: every section's exact lines, the section order, empty lists and blank names, names that look like options, Flatpak remotes, the yay setup and leaving yay out, snapd on Arch, the failure summary.
-- `internal/core/generator/scripts_integration_test.go`: runs the generated script under bash with fake `sudo`, `pacman`, `yay`, `flatpak`, `snap`, `git` and `makepkg`. It covers setting up each manager (the fake installer drops the manager into `PATH`), snapd installed with the AUR packages, building yay from the AUR or failing to clone or build it, batch retries, skipped managers, running as root, quoting, the failure list and exit status, and that `$TMPDIR` is left empty. `TestIntegrationInstallScriptRunsWithSh` runs the script with dash or BusyBox sh where one is installed; CI's Ubuntu runners have dash.
+- `internal/core/generator/scripts_test.go`: every section's exact lines, the section order, empty lists and blank names, names that look like options, Flatpak remotes, the yay setup and leaving yay out, snapd on Arch from the repos, then the AUR with the yay setup before it unless an AUR section came first, `SkippedAURPackages` and the AUR packages listed off Arch, the failure summary.
+- `internal/core/generator/scripts_integration_test.go`: runs the generated script under bash with fake `sudo`, `pacman`, `yay`, `flatpak`, `snap`, `git` and `makepkg`. It covers setting up each manager (the fake installer drops the manager into `PATH`), snapd from the repos (Manjaro) or the AUR, yay set up for snapd on Arch and not tried twice, snapd installed with the AUR packages, snapd as root, AUR packages listed off Arch without snapd, building yay from the AUR or failing to clone or build it, batch retries, skipped managers, running as root, quoting, the failure list and exit status, and that `$TMPDIR` is left empty. `TestIntegrationInstallScriptRunsWithSh` runs the script with dash or BusyBox sh where one is installed; CI's Ubuntu runners have dash.
 - `internal/platform/packages_integration_test.go`: Flatpak and Snap are left out when missing, and empty output gives no list.
-- `internal/core/backup/backup_integration_test.go` and `internal/ui/ui_integration_test.go`: the script restore writes after a full backup.
+- `internal/core/backup/backup_integration_test.go`: the script restore writes after a full backup, on the same family, another family and an unknown one. `internal/ui/ui_integration_test.go`: the script menu 2 writes.
 - By hand: restore in a disposable Arch VM or container (`podman run --rm -it archlinux`), add a user with `sudo`, then run the script as that user, once with yay missing and once as root.
 
 ## Changelog
@@ -185,3 +185,4 @@ Restore (menu 2) writes `dist/restored_packages_install.sh`, and menu 3 writes `
 |---|---|---|
 | 2026-12-27 | #44 | Context file written. Sections in a fixed order; no `set -e`; Flatpak, snapd and yay set up when missing or skipped and listed; yay from the repos or built from the AUR, skipped as root; snapd from the AUR on Arch; one batch per source with a one-at-a-time retry; failure list and exit 1; quoted names, without ones that look like options; POSIX sh; snapd started whenever snap is there; yay's own package left out of the AUR install; `--needed`; Flatpak and Snap left out when unused |
 | 2026-12-28 | #45 | Package lists now have their own file, [`package-lists.md`](package-lists.md); removed the known issue and left-for-later row about wrong lists on other families |
+| 2026-12-29 | #46 | The script is built for the family of the system being restored on (see [`distro-detection.md`](distro-detection.md)); AUR packages are listed instead of installed off Arch, without yay's builds or, when there are snaps, snapd; on Arch, snapd comes from the repos when they carry it, or else through yay, set up for it when there were no AUR packages, and skipped as root; removed the known issue, limitation and left-for-later row about the old system's package manager |
