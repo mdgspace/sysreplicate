@@ -81,7 +81,11 @@ func TestIntegrationRunRestore(t *testing.T) {
 	// Answers to: tarball path, overwrite confirmation, passphrase.
 	stdout, _ := runWithIO(t, archive+"\ny\n"+testPassphrase+"\n", RunRestore)
 
-	for _, want := range []string{"This system: endeavouros (arch family)", "System restore completed successfully!"} {
+	for _, want := range []string{
+		"This system: endeavouros (arch family)",
+		"System restore completed successfully!",
+		"2. Log out and back in soon, so running apps load the restored settings",
+	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("output has no %q:\n%s", want, stdout)
 		}

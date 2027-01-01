@@ -174,7 +174,7 @@ func RunRestore() {
 	fmt.Println()
 	fmt.Println("Next steps:")
 	fmt.Println("1. Run the generated package installation script")
-	fmt.Println("2. Restart your shell or run 'source ~/.bashrc' (or ~/.zshrc)")
+	fmt.Println("2. Log out and back in soon, so running apps load the restored settings instead of saving their old ones over them")
 	fmt.Println("3. Check that your SSH keys work: 'ssh-add -l'")
 	fmt.Println("4. If GnuPG was already running, restart it with 'gpgconf --kill all', then check 'gpg -K'")
 	fmt.Println("5. Verify automation files were restored correctly")
