@@ -39,12 +39,13 @@ func TestScanDotfiles(t *testing.T) {
 	home := testutil.FakeHome(t)
 	testutil.WriteFile(t, filepath.Join(home, ".bashrc"), "export EDITOR=vim\n", 0o644)
 	testutil.WriteFile(t, filepath.Join(home, ".gitconfig"), "[user]\n\tname = Alice\n", 0o600)
+	// Left out unless the user chooses shell history and .npmrc.
 	testutil.WriteFile(t, filepath.Join(home, ".zsh_history"), ": 1700000000:0;ls\x00\x01", 0o600)
 	testutil.WriteFile(t, filepath.Join(home, ".config", "nvim", "init.lua"), "vim.o.number = true\n", 0o600)
 	// Not in domain.DotfilePaths, so never scanned.
 	testutil.WriteFile(t, filepath.Join(home, ".unlisted"), "x", 0o600)
 
-	got, err := ScanDotfiles()
+	got, err := ScanDotfiles(false)
 	if err != nil {
 		t.Fatalf("ScanDotfiles: %v", err)
 	}
@@ -58,19 +59,40 @@ func TestScanDotfiles(t *testing.T) {
 	want := []domain.Dotfile{
 		{Path: filepath.Join(home, ".bashrc"), RealPath: ".bashrc", Mode: 0o644},
 		{Path: filepath.Join(home, ".config"), RealPath: ".config", IsDir: true, Mode: configInfo.Mode()},
-		{Path: filepath.Join(home, ".zsh_history"), RealPath: ".zsh_history", Mode: 0o600},
 		{Path: filepath.Join(home, ".gitconfig"), RealPath: ".gitconfig", Mode: 0o600},
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("ScanDotfiles() =\n%+v\nwant\n%+v", got, want)
+		t.Errorf("ScanDotfiles(false) =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestScanDotfilesSensitive(t *testing.T) {
+	home := testutil.FakeHome(t)
+	testutil.WriteFile(t, filepath.Join(home, ".bashrc"), "export EDITOR=vim\n", 0o644)
+	testutil.WriteFile(t, filepath.Join(home, ".zsh_history"), ": 1700000000:0;ls\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".local", "share", "fish", "fish_history"), "- cmd: ls\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".npmrc"), "//registry.npmjs.org/:_authToken=npm_token\n", 0o600)
+
+	got, err := ScanDotfiles(true)
+	if err != nil {
+		t.Fatalf("ScanDotfiles: %v", err)
+	}
+	var names []string
+	for _, f := range got {
+		names = append(names, f.RealPath)
+	}
+	// The sensitive files come after the others.
+	want := []string{".bashrc", ".zsh_history", ".local/share/fish/fish_history", ".npmrc"}
+	if !slices.Equal(names, want) {
+		t.Errorf("ScanDotfiles(true) found %q, want %q", names, want)
 	}
 }
 
 func TestScanDotfilesEmptyHome(t *testing.T) {
 	testutil.FakeHome(t)
-	got, err := ScanDotfiles()
+	got, err := ScanDotfiles(false)
 	if err != nil || len(got) != 0 {
-		t.Errorf("ScanDotfiles() = (%+v, %v), want nothing and no error", got, err)
+		t.Errorf("ScanDotfiles(false) = (%+v, %v), want nothing and no error", got, err)
 	}
 }
 
@@ -82,12 +104,12 @@ func TestScanDotfilesSkipsUnreadableFiles(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, ".bashrc"), "readable\n", 0o600)
 	testutil.WriteFile(t, filepath.Join(home, ".vimrc"), "unreadable\n", 0o000)
 
-	got, err := ScanDotfiles()
+	got, err := ScanDotfiles(false)
 	if err != nil {
 		t.Fatalf("ScanDotfiles: %v", err)
 	}
 	if len(got) != 1 || got[0].RealPath != ".bashrc" {
-		t.Errorf("ScanDotfiles() = %+v, want only .bashrc", got)
+		t.Errorf("ScanDotfiles(false) = %+v, want only .bashrc", got)
 	}
 }
 
@@ -97,7 +119,7 @@ func TestScanDotfilesWalksConfig(t *testing.T) {
 	home := testutil.FakeHome(t)
 	testutil.WriteFile(t, filepath.Join(home, ".config", "nvim", "init.lua"), "vim.o.number = true\n", 0o600)
 
-	got, err := ScanDotfiles()
+	got, err := ScanDotfiles(false)
 	if err != nil {
 		t.Fatalf("ScanDotfiles: %v", err)
 	}

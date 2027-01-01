@@ -46,8 +46,9 @@ var (
 	runAutomationBackup = (*UnifiedBackupManager).backupAutomation
 )
 
-// complete system backup including keys, dotfiles, and packages
-func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passphrase string) error {
+// CreateUnifiedBackup backs up keys, dotfiles, packages and automation into one
+// archive. Shell history and ~/.npmrc are included only if includeSensitive is set.
+func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passphrase string, includeSensitive bool) error {
 	fmt.Println("Starting unified system backup...")
 
 	keyParams, err := NewKeyDerivationParams()
@@ -108,7 +109,7 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 
 	// 2. Backup dotfiles
 	fmt.Println("Backing up dotfiles...")
-	err = ubm.backupDotfiles(backupData)
+	err = ubm.backupDotfiles(backupData, includeSensitive)
 	if err != nil {
 		fmt.Printf("Warning: Dotfile backup failed: %v\n", err)
 	}
@@ -170,8 +171,8 @@ func (ubm *UnifiedBackupManager) backupKeys(customPaths []string, backupData *Un
 }
 
 // dotfile backup logic
-func (ubm *UnifiedBackupManager) backupDotfiles(backupData *UnifiedBackupData) error {
-	files, err := ScanDotfiles()
+func (ubm *UnifiedBackupManager) backupDotfiles(backupData *UnifiedBackupData, includeSensitive bool) error {
+	files, err := ScanDotfiles(includeSensitive)
 	if err != nil {
 		return fmt.Errorf("error scanning dotfiles: %w", err)
 	}

@@ -3,6 +3,7 @@ package backup
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mdgspace/sysreplicate/internal/domain"
@@ -32,12 +33,17 @@ func isReadable(path string) bool {
 	return true
 }
 
-// ScanDotfiles returns the dotfiles to back up. Files that can't be read are left out.
-func ScanDotfiles() ([]domain.Dotfile, error) {
+// ScanDotfiles returns the dotfiles to back up, with shell history and
+// ~/.npmrc only if includeSensitive is set. Files that can't be read are left out.
+func ScanDotfiles(includeSensitive bool) ([]domain.Dotfile, error) {
 	var results []domain.Dotfile
 	home, _ := os.UserHomeDir()
 
-	for _, raw := range domain.DotfilePaths {
+	paths := domain.DotfilePaths
+	if includeSensitive {
+		paths = slices.Concat(domain.DotfilePaths, domain.SensitiveDotfilePaths)
+	}
+	for _, raw := range paths {
 		full := expandHome(raw)
 
 		info, err := os.Stat(full)

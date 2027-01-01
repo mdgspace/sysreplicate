@@ -18,6 +18,16 @@ import (
 // can choose the distro; production code never changes it.
 var detectDistro = platform.DetectDistro
 
+// The full backup and the immutable-distro check read the host. They are
+// variables only so tests can check what menu 1 passes on; production code
+// never changes them.
+var (
+	isImmutableDistro   = platform.IsImmutableDistro
+	createUnifiedBackup = func(customPaths []string, passphrase string, includeSensitive bool) error {
+		return backup.NewUnifiedBackupManager().CreateUnifiedBackup(customPaths, passphrase, includeSensitive)
+	}
+)
+
 // handle backup integration
 func RunUnifiedBackup() {
 	fmt.Println("=== Unified System Backup (Keys + Dotfiles + Packages) ===")
@@ -46,7 +56,7 @@ func RunUnifiedBackup() {
 		return
 	}
 
-	if platform.IsImmutableDistro() {
+	if isImmutableDistro() {
 		fmt.Println()
 		fmt.Println("WARNING: Immutable distro detected (Silverblue/Kinoite/SteamOS/MicroOS).")
 		fmt.Println("  Standard package install commands do not apply. Use rpm-ostree or")
@@ -54,12 +64,12 @@ func RunUnifiedBackup() {
 		fmt.Println()
 	}
 
-	ubm := backup.NewUnifiedBackupManager()
+	includeSensitive := askSensitiveDotfiles(scanner)
 
 	fmt.Println("\nOptional: Add custom key locations")
 	customPaths := backup.GetCustomPaths()
 
-	err := ubm.CreateUnifiedBackup(customPaths, passphrase)
+	err := createUnifiedBackup(customPaths, passphrase, includeSensitive)
 	if err != nil {
 		log.Printf("Unified backup failed: %v", err)
 		return
@@ -70,10 +80,24 @@ func RunUnifiedBackup() {
 	fmt.Println("Your backup includes:")
 	fmt.Println("- SSH/GPG keys (encrypted with passphrase)")
 	fmt.Println("- Dotfiles (.bashrc, .vimrc, .gitconfig, etc.)")
+	if includeSensitive {
+		fmt.Println("- Shell history and ~/.npmrc (not encrypted)")
+	}
 	fmt.Println("- Package lists for reinstallation")
 	fmt.Println("- System automation files (SystemD services, timers, cronjobs)")
 	fmt.Println()
 	fmt.Println("IMPORTANT: Remember your passphrase! You will need it to restore.")
+}
+
+// askSensitiveDotfiles asks whether to back up shell history and ~/.npmrc. Only y or yes means yes.
+func askSensitiveDotfiles(scanner *bufio.Scanner) bool {
+	fmt.Println("Shell history and ~/.npmrc can hold passwords and tokens, and dotfiles are not encrypted.")
+	fmt.Print("Back them up too? (y/N): ")
+	if !scanner.Scan() {
+		return false
+	}
+	answer := strings.ToLower(strings.TrimSpace(scanner.Text()))
+	return answer == "y" || answer == "yes"
 }
 
 // system restoration from backup
@@ -199,6 +223,8 @@ func RunKeysBackup() {
 func RunDotfileBackup() {
 	fmt.Println("=== SysReplicate: Distro Dotfile Backup ===")
 
+	includeSensitive := askSensitiveDotfiles(bufio.NewScanner(os.Stdin))
+
 	// Create a backup manager
 	manager := backup.NewDotfileBackupManager()
 
@@ -209,7 +235,7 @@ func RunDotfileBackup() {
 	}
 
 	// Run the backup
-	err := manager.CreateDotfileBackup(domain.DotfileOutputPath)
+	err := manager.CreateDotfileBackup(domain.DotfileOutputPath, includeSensitive)
 	if err != nil {
 		fmt.Printf("Backup failed: %v\n", err)
 		return

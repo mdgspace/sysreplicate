@@ -34,10 +34,19 @@ var DotfilePaths = []string{
 	"~/.zshrc",
 	"~/.vimrc",
 	"~/.config",
-	"~/.bash_history",
-	"~/.zsh_history",
 	"~/.gitconfig",
 	"~/.profile",
+}
+
+// SensitiveDotfilePaths can hold passwords and tokens, so they are backed up
+// only when the user says yes: shell history, under bash's, zsh's and fish's
+// usual names, and npm's settings, which can hold an auth token.
+var SensitiveDotfilePaths = []string{
+	"~/.bash_history",
+	"~/.zsh_history",
+	"~/.zhistory",
+	"~/.histfile",
+	"~/.local/share/fish/fish_history",
 	"~/.npmrc",
 }
 

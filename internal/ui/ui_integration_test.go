@@ -201,19 +201,26 @@ func TestIntegrationMenuDotfileBackup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	home := testutil.FakeHome(t)
-	testutil.WorkDir(t)
-	testutil.WriteFile(t, filepath.Join(home, ".bashrc"), bashrc, 0o644)
-	chooseMenuItem(t, 5, nil)
+	// The answer to the shell history and .npmrc question.
+	for input, wantHistory := range map[string]bool{"": false, "n\n": false, "y\n": true} {
+		home := testutil.FakeHome(t)
+		testutil.WorkDir(t)
+		testutil.WriteFile(t, filepath.Join(home, ".bashrc"), bashrc, 0o644)
+		testutil.WriteFile(t, filepath.Join(home, ".bash_history"), "ls\n", 0o600)
+		chooseMenuItem(t, 5, nil)
 
-	stdout, _ := runWithIO(t, "", showMenu)
+		stdout, _ := runWithIO(t, input, showMenu)
 
-	if !strings.Contains(stdout, "Backup complete!") {
-		t.Errorf("dotfiles backup didn't finish:\n%s", stdout)
-	}
-	entries := testutil.TarEntryMap(t, domain.DotfileOutputPath)
-	if entries[".bashrc"].Body != bashrc {
-		t.Errorf("archive .bashrc = %q, want %q", entries[".bashrc"].Body, bashrc)
+		if !strings.Contains(stdout, "Backup complete!") {
+			t.Errorf("answer %q: dotfiles backup didn't finish:\n%s", input, stdout)
+		}
+		entries := testutil.TarEntryMap(t, domain.DotfileOutputPath)
+		if entries[".bashrc"].Body != bashrc {
+			t.Errorf("answer %q: archive .bashrc = %q, want %q", input, entries[".bashrc"].Body, bashrc)
+		}
+		if _, gotHistory := entries[".bash_history"]; gotHistory != wantHistory {
+			t.Errorf("answer %q: .bash_history in the archive is %v, want %v", input, gotHistory, wantHistory)
+		}
 	}
 }
 
