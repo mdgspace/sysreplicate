@@ -64,13 +64,12 @@ type EncryptedKey struct {
 	Permissions   uint32 `json:"permissions"`
 }
 
+// Dotfile describes a dotfile in a backup; its contents are a file in the archive.
 type Dotfile struct {
 	Path     string      `json:"path"`
 	RealPath string      `json:"real_path"`
 	IsDir    bool        `json:"is_dir"`
-	IsBinary bool        `json:"is_binary"`
 	Mode     os.FileMode `json:"mode"`
-	Content  string      `json:"content"` // ignore for the binary files
 }
 
 type BackupMetadata struct {

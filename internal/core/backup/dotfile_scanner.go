@@ -22,17 +22,17 @@ func expandHome(path string) string {
 	return path
 }
 
-// check for binary files
-func containsNullByte(data []byte) bool {
-	for _, b := range data {
-		if b == 0 {
-			return true
-		}
+// isReadable reports whether the file at path can be opened for reading.
+func isReadable(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
 	}
-	return false
+	_ = file.Close()
+	return true
 }
 
-// ScanDotfiles scans all dotfiles and returns their metadata + content
+// ScanDotfiles returns the dotfiles to back up. Files that can't be read are left out.
 func ScanDotfiles() ([]domain.Dotfile, error) {
 	var results []domain.Dotfile
 	home, _ := os.UserHomeDir()
@@ -53,16 +53,8 @@ func ScanDotfiles() ([]domain.Dotfile, error) {
 			Mode:     info.Mode(),
 		}
 
-		if !info.IsDir() {
-			data, err := os.ReadFile(full)
-			if err != nil {
-				continue
-			}
-			if containsNullByte(data) {
-				entry.IsBinary = true
-			} else {
-				entry.Content = string(data)
-			}
+		if !info.IsDir() && !isReadable(full) {
+			continue
 		}
 
 		results = append(results, entry)

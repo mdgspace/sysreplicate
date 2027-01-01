@@ -28,8 +28,10 @@ func TestExtractBackupData(t *testing.T) {
 		t.Fatal(err)
 	}
 	valid := string(payload)
-	// Before #46, system_info had distro fields that were always empty.
-	const older = `{"system_info": {"hostname": "old-laptop", "username": "alice", "os": "linux", "distro": "", "base_distro": ""}, "distro": "manjaro", "base_distro": "arch"}`
+	// Before #46, system_info had distro fields that were always empty. Before
+	// #47, dotfile entries held the file's contents and a binary flag.
+	const older = `{"system_info": {"hostname": "old-laptop", "username": "alice", "os": "linux", "distro": "", "base_distro": ""}, "distro": "manjaro", "base_distro": "arch",
+		"dotfiles": [{"path": "/home/alice/.bashrc", "real_path": ".bashrc", "is_dir": false, "is_binary": false, "mode": 420, "content": "export EDITOR=vim\n"}]}`
 
 	tests := []struct {
 		name    string

@@ -49,6 +49,8 @@ var (
 		{".gitconfig", "[user]\n\tname = Alice\n", 0o644, ""},
 		{".vimrc", "set number\n", 0o600, ""},
 	}
+	// A binary dotfile, to check those are backed up like any other.
+	fixtureHistory = homeFile{".zsh_history", ": 1700000000:0;ls\x00", 0o600, ""}
 )
 
 // customKeyPaths is what the user types at the "extra key locations" prompt.
@@ -114,8 +116,8 @@ func writeHomeFiles(t *testing.T, home string, files []homeFile) {
 }
 
 // writeFixtureHome fills home with keys and dotfiles, plus GnuPG runtime files
-// a backup must leave out, a binary shell history and a file under ~/.config
-// (not backed up today because of a known bug).
+// a backup must leave out and a file under ~/.config (not backed up today
+// because of a known bug).
 func writeFixtureHome(t *testing.T, home string) {
 	t.Helper()
 	writeHomeFiles(t, home, fixtureKeys)
@@ -125,7 +127,7 @@ func writeFixtureHome(t *testing.T, home string) {
 	if err := syscall.Mkfifo(filepath.Join(home, ".gnupg", "S.gpg-agent"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	testutil.WriteFile(t, filepath.Join(home, ".zsh_history"), ": 1700000000:0;ls\x00", 0o600)
+	writeHomeFiles(t, home, []homeFile{fixtureHistory})
 	testutil.WriteFile(t, filepath.Join(home, ".config", "nvim", "init.lua"), "vim.o.number = true\n", 0o600)
 }
 
@@ -173,7 +175,7 @@ func createUnifiedBackup(t *testing.T) string {
 // wipeHome deletes everything a restore should bring back, like a fresh install.
 func wipeHome(t *testing.T, home string) {
 	t.Helper()
-	for _, rel := range []string{".ssh", ".gnupg", "work-keys", ".bashrc", ".gitconfig", ".vimrc"} {
+	for _, rel := range []string{".ssh", ".gnupg", "work-keys", ".bashrc", ".gitconfig", ".vimrc", ".zsh_history"} {
 		if err := os.RemoveAll(filepath.Join(home, rel)); err != nil {
 			t.Fatal(err)
 		}
@@ -221,6 +223,10 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 	}
 	if strings.Contains(jsonBody, "TOP-SECRET") {
 		t.Error("unified_backup.json holds a key in plain text")
+	}
+	// Dotfiles are only files in the archive, not text in the JSON as well.
+	if strings.Contains(jsonBody, "alias ll=") {
+		t.Error("unified_backup.json holds the contents of .bashrc")
 	}
 
 	var data UnifiedBackupData
@@ -275,15 +281,11 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 			}
 		}
 
-		for _, f := range fixtureDotfiles {
+		for _, f := range append(slices.Clone(fixtureDotfiles), fixtureHistory) {
 			entry, ok := entries["dotfiles/"+f.rel]
 			if !ok || entry.Body != f.content || entry.Mode != int64(f.mode) {
 				t.Errorf("dotfiles/%s = %+v, want %q mode %o", f.rel, entry, f.content, f.mode)
 			}
-		}
-		// Documented in AGENTS.md §4.2: binary dotfiles are left out of the full backup.
-		if _, ok := entries["dotfiles/.zsh_history"]; ok {
-			t.Error("binary .zsh_history is in the full backup")
 		}
 
 		automationFiles := map[string]string{
@@ -305,6 +307,7 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 	t.Run("keys and dotfiles restored", func(t *testing.T) {
 		assertRestored(t, home, fixtureKeys)
 		assertRestored(t, home, fixtureDotfiles)
+		assertRestored(t, home, []homeFile{fixtureHistory})
 	})
 
 	t.Run("install script", func(t *testing.T) {
@@ -846,7 +849,7 @@ func TestIntegrationDotfilesOnlyBackup(t *testing.T) {
 			t.Errorf("%s = %+v, want %q mode %o", f.rel, byName[f.rel], f.content, f.mode)
 		}
 	}
-	if byName[".zsh_history"].Body != ": 1700000000:0;ls\x00" {
+	if byName[".zsh_history"].Body != fixtureHistory.content {
 		t.Errorf(".zsh_history = %q", byName[".zsh_history"].Body)
 	}
 

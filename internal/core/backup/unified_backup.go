@@ -178,7 +178,7 @@ func (ubm *UnifiedBackupManager) backupDotfiles(backupData *UnifiedBackupData) e
 
 	dotfileCount := 0
 	for _, file := range files {
-		if !file.IsDir && !file.IsBinary {
+		if !file.IsDir {
 			fmt.Printf("  - %s\n", file.Path)
 			dotfileCount++
 		}
@@ -251,9 +251,8 @@ func (ubm *UnifiedBackupManager) createUnifiedTarball(backupData *UnifiedBackupD
 			return fmt.Errorf("failed to write backup data: %w", err)
 		}
 
-		// Add dotfiles as separate entries (non-binary only)
 		for _, dotfile := range backupData.Dotfiles {
-			if dotfile.IsDir || dotfile.IsBinary {
+			if dotfile.IsDir {
 				continue
 			}
 			if err := generator.AddFileToTar(tarWriter, dotfile.Path, "dotfiles/"+dotfile.RealPath); err != nil {

@@ -28,25 +28,6 @@ func TestExpandHome(t *testing.T) {
 	}
 }
 
-func TestContainsNullByte(t *testing.T) {
-	tests := []struct {
-		data string
-		want bool
-	}{
-		{"", false},
-		{"plain text\n", false},
-		{"utf-8 ✓ text", false},
-		{"\x00", true},
-		{"text\x00more", true},
-		{"ends with nul\x00", true},
-	}
-	for _, tt := range tests {
-		if got := containsNullByte([]byte(tt.data)); got != tt.want {
-			t.Errorf("containsNullByte(%q) = %v, want %v", tt.data, got, tt.want)
-		}
-	}
-}
-
 // isInsideConfig reports whether a home-relative path is below ~/.config.
 // Backing those files up is a known bug's fix (see TestScanDotfilesWalksConfig),
 // so other tests ignore them instead of requiring them to be absent.
@@ -75,10 +56,10 @@ func TestScanDotfiles(t *testing.T) {
 	}
 	// Entries follow the order of domain.DotfilePaths; missing files are left out.
 	want := []domain.Dotfile{
-		{Path: filepath.Join(home, ".bashrc"), RealPath: ".bashrc", Mode: 0o644, Content: "export EDITOR=vim\n"},
+		{Path: filepath.Join(home, ".bashrc"), RealPath: ".bashrc", Mode: 0o644},
 		{Path: filepath.Join(home, ".config"), RealPath: ".config", IsDir: true, Mode: configInfo.Mode()},
-		{Path: filepath.Join(home, ".zsh_history"), RealPath: ".zsh_history", IsBinary: true, Mode: 0o600},
-		{Path: filepath.Join(home, ".gitconfig"), RealPath: ".gitconfig", Mode: 0o600, Content: "[user]\n\tname = Alice\n"},
+		{Path: filepath.Join(home, ".zsh_history"), RealPath: ".zsh_history", Mode: 0o600},
+		{Path: filepath.Join(home, ".gitconfig"), RealPath: ".gitconfig", Mode: 0o600},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("ScanDotfiles() =\n%+v\nwant\n%+v", got, want)
@@ -121,7 +102,7 @@ func TestScanDotfilesWalksConfig(t *testing.T) {
 		t.Fatalf("ScanDotfiles: %v", err)
 	}
 	found := slices.ContainsFunc(got, func(f domain.Dotfile) bool {
-		return f.RealPath == filepath.Join(".config", "nvim", "init.lua") && f.Content == "vim.o.number = true\n"
+		return f.RealPath == filepath.Join(".config", "nvim", "init.lua")
 	})
 	if !found {
 		t.Errorf("~/.config/nvim/init.lua was not backed up: %+v", got)

@@ -187,8 +187,8 @@ func TestCreateDotfilesBackupTarball(t *testing.T) {
 		Timestamp: time.Date(2026, 12, 23, 10, 30, 0, 0, time.UTC),
 		Hostname:  "old-laptop",
 		Files: []domain.Dotfile{
-			{Path: bashrc, RealPath: ".bashrc", Mode: 0o644, Content: "export EDITOR=vim\n"},
-			{Path: history, RealPath: ".zsh_history", Mode: 0o600, IsBinary: true},
+			{Path: bashrc, RealPath: ".bashrc", Mode: 0o644},
+			{Path: history, RealPath: ".zsh_history", Mode: 0o600},
 			{Path: filepath.Join(home, ".config"), RealPath: ".config", IsDir: true},
 			{Path: filepath.Join(home, ".gone"), RealPath: ".gone", Mode: 0o644},
 		},
