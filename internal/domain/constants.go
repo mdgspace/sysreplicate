@@ -50,6 +50,43 @@ var SensitiveDotfilePaths = []string{
 	"~/.npmrc",
 }
 
+// DotfileExcludedNames are left out wherever they appear inside a dotfile
+// folder: caches, logs and crash reports, dependency trees, editor and browser
+// history (VS Code's History keeps copies of edited files), and the logins and
+// site data that browsers and Electron apps keep. Names ending in .log are left
+// out too, and so are empty lock files.
+var DotfileExcludedNames = []string{
+	"cache", "Cache", "Code Cache", "GPUCache", "CachedData", "CachedExtensionVSIXs",
+	"DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache",
+	"Service Worker", "blob_storage", "workspaceStorage", "eln-cache", "node_modules", "History",
+	"log", "logs", "Crashpad", "Crash Reports",
+	"SingletonLock", "SingletonCookie", "SingletonSocket",
+	"Cookies", "Cookies-journal", "Login Data", "Login Data-journal", "Web Data", "Web Data-journal",
+	"Local Storage", "Session Storage", "IndexedDB", "WebStorage",
+}
+
+// DotfileExcludedPaths, relative to $HOME, are left out: browser profiles,
+// which are planned as their own section (CFG-06), and the unsaved files VS
+// Code and its forks keep. Other Chromium-family browsers are recognised by
+// their folder layout.
+var DotfileExcludedPaths = []string{
+	".config/google-chrome", ".config/google-chrome-beta", ".config/google-chrome-unstable",
+	".config/chromium", ".config/BraveSoftware", ".config/vivaldi", ".config/vivaldi-snapshot",
+	".config/microsoft-edge", ".config/microsoft-edge-beta", ".config/microsoft-edge-dev",
+	".config/opera", ".config/opera-beta", ".config/opera-developer", ".config/mozilla",
+	".config/Code/Backups", ".config/Code - OSS/Backups", ".config/VSCodium/Backups", ".config/Cursor/Backups",
+}
+
+// DotfileCredentialPaths, relative to $HOME, hold tokens or private keys, so
+// they are left out of the dotfiles with a warning. Added as extra key
+// locations, they are backed up encrypted instead. Files whose names end in
+// .key or key.pem are treated the same way.
+var DotfileCredentialPaths = []string{
+	".config/gcloud", ".config/gh/hosts.yml", ".config/git/credentials", ".config/github-copilot",
+	".config/sops/age", ".config/rclone/rclone.conf", ".config/hub", ".config/glab-cli/config.yml",
+	".config/composer/auth.json",
+}
+
 var StandardKeyLocations = []string{
 	"~/.ssh/",
 	"~/.gnupg/",

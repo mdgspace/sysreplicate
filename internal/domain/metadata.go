@@ -68,8 +68,8 @@ type EncryptedKey struct {
 type Dotfile struct {
 	Path     string      `json:"path"`
 	RealPath string      `json:"real_path"`
-	IsDir    bool        `json:"is_dir"`
 	Mode     os.FileMode `json:"mode"`
+	Size     int64       `json:"size"`
 }
 
 type BackupMetadata struct {

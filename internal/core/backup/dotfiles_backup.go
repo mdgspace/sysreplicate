@@ -18,10 +18,9 @@ func NewDotfileBackupManager() *DotfileBackupManager {
 // CreateDotfileBackup writes the dotfiles to outputTar, with shell history and
 // ~/.npmrc only if includeSensitive is set.
 func (db *DotfileBackupManager) CreateDotfileBackup(outputTar string, includeSensitive bool) error {
-	files, err := ScanDotfiles(includeSensitive)
-	if err != nil {
-		return fmt.Errorf("error scanning dotfiles: %w", err)
-	}
+	files, err := ScanDotfiles(includeSensitive, nil)
+	printDotfiles(files)
+	printWarnings(err)
 
 	hostname, _ := os.Hostname()
 

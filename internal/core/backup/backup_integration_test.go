@@ -48,6 +48,13 @@ var (
 		{".bashrc", "export EDITOR=vim\nalias ll='ls -l'\n", 0o644, ""},
 		{".gitconfig", "[user]\n\tname = Alice\n", 0o644, ""},
 		{".vimrc", "set number\n", 0o600, ""},
+		{".config/nvim/init.lua", "vim.o.number = true\n", 0o640, ""},
+		{".config/dconf/user", "GVariant\x00\x01\x02", 0o600, ""},
+	}
+	// Left out of every backup: a cache and a browser's logins.
+	fixtureExcluded = []homeFile{
+		{".config/Code/Cache/data_0", "cached", 0o600, ""},
+		{".config/google-chrome/Default/Cookies", "SQLite format 3\x00cookies", 0o600, ""},
 	}
 	// Backed up only when the user says yes. The zsh history is binary, to
 	// check those are backed up like any other file.
@@ -121,8 +128,7 @@ func writeHomeFiles(t *testing.T, home string, files []homeFile) {
 }
 
 // writeFixtureHome fills home with keys and dotfiles, plus GnuPG runtime files
-// a backup must leave out and a file under ~/.config (not backed up today
-// because of a known bug).
+// and files under ~/.config that a backup must leave out.
 func writeFixtureHome(t *testing.T, home string) {
 	t.Helper()
 	writeHomeFiles(t, home, fixtureKeys)
@@ -133,7 +139,7 @@ func writeFixtureHome(t *testing.T, home string) {
 		t.Fatal(err)
 	}
 	writeHomeFiles(t, home, fixtureSensitive)
-	testutil.WriteFile(t, filepath.Join(home, ".config", "nvim", "init.lua"), "vim.o.number = true\n", 0o600)
+	writeHomeFiles(t, home, fixtureExcluded)
 }
 
 // setupBackupHost makes a hermetic machine for a unified backup: a fake home
@@ -180,7 +186,7 @@ func createUnifiedBackup(t *testing.T) string {
 // wipeHome deletes everything a restore should bring back, like a fresh install.
 func wipeHome(t *testing.T, home string) {
 	t.Helper()
-	for _, rel := range []string{".ssh", ".gnupg", "work-keys", ".bashrc", ".gitconfig", ".vimrc", ".zsh_history", ".local", ".npmrc"} {
+	for _, rel := range []string{".ssh", ".gnupg", "work-keys", ".bashrc", ".gitconfig", ".vimrc", ".zsh_history", ".local", ".npmrc", ".config"} {
 		if err := os.RemoveAll(filepath.Join(home, rel)); err != nil {
 			t.Fatal(err)
 		}
@@ -297,6 +303,11 @@ func TestIntegrationUnifiedBackupRoundTrip(t *testing.T) {
 				t.Errorf("dotfiles/%s is in the backup, but the user didn't choose shell history and .npmrc", f.rel)
 			}
 		}
+		for _, f := range fixtureExcluded {
+			if _, ok := entries["dotfiles/"+f.rel]; ok {
+				t.Errorf("dotfiles/%s is in the backup", f.rel)
+			}
+		}
 
 		automationFiles := map[string]string{
 			"automation/systemd/backup.service": fixtureAutomation().SystemDServices[0].Content,
@@ -384,6 +395,50 @@ func TestIntegrationUnifiedBackupSensitiveDotfiles(t *testing.T) {
 		t.Fatalf("RestoreFromBackup: %v", err)
 	}
 	assertRestored(t, home, fixtureSensitive)
+}
+
+func TestIntegrationUnifiedBackupKeysUnderConfig(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	home := setupBackupHost(t)
+	testutil.WriteFile(t, filepath.Join(home, ".config", "app", "keys", "id_app"), "TOP-SECRET-APP", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".config", "sops", "age", "keys.txt"), "TOP-SECRET-AGE", 0o600)
+	testutil.WriteFile(t, filepath.Join(home, ".config", "gcloud", "credentials.db"), "TOP-SECRET-GCLOUD", 0o600)
+
+	var err error
+	stdout := captureStdout(t, func() {
+		err = NewUnifiedBackupManager().CreateUnifiedBackup([]string{"~/.config/app/keys", "~/.config/sops/age"}, passphrase, false)
+	})
+	if err != nil {
+		t.Fatalf("CreateUnifiedBackup: %v", err)
+	}
+	entries := testutil.TarEntryMap(t, onlyFile(t, "dist/unified-backup-*.tar.gz"))
+
+	// Keys the user added under ~/.config are only in the archive encrypted.
+	for name, entry := range entries {
+		if strings.Contains(entry.Body, "TOP-SECRET") {
+			t.Errorf("%s holds a secret in plain text", name)
+		}
+	}
+	var data UnifiedBackupData
+	if err := json.Unmarshal([]byte(entries["unified_backup.json"].Body), &data); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".config/app/keys/id_app", ".config/sops/age/keys.txt"} {
+		if _, ok := data.EncryptedKeys[filepath.Join(home, rel)]; !ok {
+			t.Errorf("%s isn't among the encrypted keys", rel)
+		}
+	}
+	if want := "Warning: skipped ~/.config/gcloud: it holds credentials; add it as an extra key location to back it up encrypted\n"; !strings.Contains(stdout, want) {
+		t.Errorf("output has no %q:\n%s", want, stdout)
+	}
+	if strings.Contains(stdout, "skipped ~/.config/sops") {
+		t.Errorf("warned about a credential folder the user added as keys:\n%s", stdout)
+	}
+	if want := "  - ~/.config: 2 file(s), 1 KiB\n"; !strings.Contains(stdout, want) {
+		t.Errorf("output has no %q:\n%s", want, stdout)
+	}
 }
 
 func TestIntegrationUnifiedBackupWarnsAboutMissingPackageLists(t *testing.T) {
@@ -856,24 +911,31 @@ func TestIntegrationDotfilesOnlyBackup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	setupKeysHost(t, true)
+	home := setupKeysHost(t, true)
+	testutil.WriteFile(t, filepath.Join(home, ".config", "gh", "hosts.yml"), "oauth_token: TOP-SECRET-GH\n", 0o600)
 
-	if err := NewDotfileBackupManager().CreateDotfileBackup(domain.DotfileOutputPath, true); err != nil {
+	var err error
+	stdout := captureStdout(t, func() {
+		err = NewDotfileBackupManager().CreateDotfileBackup(domain.DotfileOutputPath, true)
+	})
+	if err != nil {
 		t.Fatalf("CreateDotfileBackup: %v", err)
+	}
+	if want := "Warning: skipped ~/.config/gh/hosts.yml: it holds credentials"; !strings.Contains(stdout, want) {
+		t.Errorf("output has no %q:\n%s", want, stdout)
 	}
 	entries := testutil.ReadTarGz(t, domain.DotfileOutputPath)
 
 	// backup.json first, then the files in domain.DotfilePaths order and the
 	// sensitive ones the user chose, at their $HOME-relative paths with no
-	// dotfiles/ prefix and no hash. Binary files are included; folders are not. Files under ~/.config are ignored: leaving
-	// them out is a known bug.
+	// dotfiles/ prefix and no hash.
 	var names []string
 	for _, entry := range entries {
-		if !isInsideConfig(entry.Name) {
-			names = append(names, entry.Name)
-		}
+		names = append(names, entry.Name)
 	}
-	wantNames := []string{"backup.json", ".bashrc", ".vimrc", ".gitconfig", ".zsh_history", ".local/share/fish/fish_history", ".npmrc"}
+	wantFiles := []string{".bashrc", ".vimrc", ".config/dconf/user", ".config/nvim/init.lua", ".gitconfig",
+		".zsh_history", ".local/share/fish/fish_history", ".npmrc"}
+	wantNames := append([]string{"backup.json"}, wantFiles...)
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("entries = %q, want %q", names, wantNames)
 	}
@@ -892,15 +954,8 @@ func TestIntegrationDotfilesOnlyBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var regularFiles []string
-	for _, f := range meta.Files {
-		if !f.IsDir && !isInsideConfig(f.RealPath) {
-			regularFiles = append(regularFiles, f.RealPath)
-		}
-	}
-	wantFiles := []string{".bashrc", ".vimrc", ".gitconfig", ".zsh_history", ".local/share/fish/fish_history", ".npmrc"}
-	if meta.Hostname != hostname || !slices.Equal(regularFiles, wantFiles) {
+	if meta.Hostname != hostname || !slices.Equal(realPaths(meta.Files), wantFiles) {
 		t.Errorf("backup.json has hostname %q and files %q, want %q and %q",
-			meta.Hostname, regularFiles, hostname, wantFiles)
+			meta.Hostname, realPaths(meta.Files), hostname, wantFiles)
 	}
 }

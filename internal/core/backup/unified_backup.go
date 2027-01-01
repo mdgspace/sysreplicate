@@ -71,11 +71,7 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 	packages, fetchErr := platform.FetchPackages(distro.BaseDistro)
 
 	fmt.Printf("Detected distro: %s\n", distro.Description())
-	if fetchErr != nil {
-		for _, line := range strings.Split(fetchErr.Error(), "\n") {
-			fmt.Println("Warning:", line)
-		}
-	}
+	printWarnings(fetchErr)
 	totalPackages := 0
 	for repo, pkgs := range packages {
 		if len(pkgs) > 0 {
@@ -109,10 +105,7 @@ func (ubm *UnifiedBackupManager) CreateUnifiedBackup(customPaths []string, passp
 
 	// 2. Backup dotfiles
 	fmt.Println("Backing up dotfiles...")
-	err = ubm.backupDotfiles(backupData, includeSensitive)
-	if err != nil {
-		fmt.Printf("Warning: Dotfile backup failed: %v\n", err)
-	}
+	ubm.backupDotfiles(backupData, includeSensitive)
 	fmt.Println()
 
 	// 3. Backup automation files
@@ -170,29 +163,66 @@ func (ubm *UnifiedBackupManager) backupKeys(customPaths []string, backupData *Un
 	return nil
 }
 
-// dotfile backup logic
-func (ubm *UnifiedBackupManager) backupDotfiles(backupData *UnifiedBackupData, includeSensitive bool) error {
-	files, err := ScanDotfiles(includeSensitive)
-	if err != nil {
-		return fmt.Errorf("error scanning dotfiles: %w", err)
+// backupDotfiles records the dotfiles to back up in backupData, and prints what
+// it found. Keys are backed up first, so keys the user added under ~/.config
+// are left out of the dotfiles.
+func (ubm *UnifiedBackupManager) backupDotfiles(backupData *UnifiedBackupData, includeSensitive bool) {
+	var keyPaths []string
+	for _, key := range backupData.EncryptedKeys {
+		keyPaths = append(keyPaths, key.OriginalPath)
 	}
-
-	dotfileCount := 0
-	for _, file := range files {
-		if !file.IsDir {
-			fmt.Printf("  - %s\n", file.Path)
-			dotfileCount++
-		}
-	}
-
-	if dotfileCount == 0 {
-		fmt.Println("  No dotfiles found")
-	} else {
-		fmt.Printf("  Total dotfiles backed up: %d\n", dotfileCount)
-	}
-
+	files, err := ScanDotfiles(includeSensitive, keyPaths)
+	printDotfiles(files)
+	printWarnings(err)
 	backupData.Dotfiles = files
-	return nil
+}
+
+// printDotfiles lists the files in $HOME itself, then how many files each folder
+// added and their size, so a folder that is bigger than expected stands out.
+func printDotfiles(files []domain.Dotfile) {
+	if len(files) == 0 {
+		fmt.Println("  No dotfiles found")
+		return
+	}
+	var folders []string
+	counts := make(map[string]int)
+	sizes := make(map[string]int64)
+	var total int64
+	for _, file := range files {
+		total += file.Size
+		folder, _, nested := strings.Cut(file.RealPath, string(filepath.Separator))
+		if !nested {
+			fmt.Printf("  - ~/%s\n", file.RealPath)
+			continue
+		}
+		if counts[folder] == 0 {
+			folders = append(folders, folder)
+		}
+		counts[folder]++
+		sizes[folder] += file.Size
+	}
+	for _, folder := range folders {
+		fmt.Printf("  - ~/%s: %d file(s), %s\n", folder, counts[folder], formatSize(sizes[folder]))
+	}
+	fmt.Printf("  Total dotfiles backed up: %d (%s)\n", len(files), formatSize(total))
+}
+
+// formatSize gives a byte count in KiB, rounded up, or in MiB from 1 MiB on.
+func formatSize(bytes int64) string {
+	if bytes < 1<<20 {
+		return fmt.Sprintf("%d KiB", (bytes+1023)/1024)
+	}
+	return fmt.Sprintf("%.1f MiB", float64(bytes)/(1<<20))
+}
+
+// printWarnings prints each line of err as a warning.
+func printWarnings(err error) {
+	if err == nil {
+		return
+	}
+	for _, line := range strings.Split(err.Error(), "\n") {
+		fmt.Println("Warning:", line)
+	}
 }
 
 func (ubm *UnifiedBackupManager) backupAutomation(backupData *UnifiedBackupData) error {
@@ -253,9 +283,6 @@ func (ubm *UnifiedBackupManager) createUnifiedTarball(backupData *UnifiedBackupD
 		}
 
 		for _, dotfile := range backupData.Dotfiles {
-			if dotfile.IsDir {
-				continue
-			}
 			if err := generator.AddFileToTar(tarWriter, dotfile.Path, "dotfiles/"+dotfile.RealPath); err != nil {
 				fmt.Printf("Warning: Failed to add dotfile %s to tarball: %v\n", dotfile.Path, err)
 			}

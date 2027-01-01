@@ -169,8 +169,10 @@ func TestIntegrationRunKeysBackup(t *testing.T) {
 	// of input and adds no extra key folders.
 	stdout, _ := runWithIO(t, testPassphrase+"\n"+testPassphrase+"\n", RunKeysBackup)
 
-	if !strings.Contains(stdout, "Key backup completed successfully!") {
-		t.Errorf("keys backup didn't finish:\n%s", stdout)
+	for _, want := range []string{"Credentials in ~/.config, such as ~/.config/gcloud", "Key backup completed successfully!"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output has no %q:\n%s", want, stdout)
+		}
 	}
 	matches, err := filepath.Glob("dist/key-backup-*.tar.gz")
 	if err != nil || len(matches) != 1 {

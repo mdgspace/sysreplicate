@@ -79,7 +79,7 @@ func RunUnifiedBackup() {
 	fmt.Println()
 	fmt.Println("Your backup includes:")
 	fmt.Println("- SSH/GPG keys (encrypted with passphrase)")
-	fmt.Println("- Dotfiles (.bashrc, .vimrc, .gitconfig, etc.)")
+	fmt.Println("- Dotfiles and app settings from ~/.config (not encrypted)")
 	if includeSensitive {
 		fmt.Println("- Shell history and ~/.npmrc (not encrypted)")
 	}
