@@ -6,7 +6,7 @@
 | Status | Shipped |
 | Code | `internal/core/backup/search.go`: `searchStandardLocations`, `discoverKeyFiles`, `collectKeyFiles`, `isRuntimeFile`; `key.go`: `encryptKeyFiles`, `processCustomPaths`, `GetCustomPaths`, `CreateBackup`; `unified_backup.go`: `backupKeys`; `encrypt.go`: `EncryptFile`; `restore.go`: `decryptKeys`, `writeKeys` |
 | Introduced in | Before this file existed; whole-folder backup in #38 |
-| Last updated | 2026-12-25 |
+| Last updated | 2027-01-02 |
 
 ## Summary
 
@@ -22,7 +22,7 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
 - Password stores (SEC-03), GNOME Keyring and KWallet (SEC-04), cloud and developer credentials (SEC-05).
 - A portable `gpg --export` of the keys (SEC-08).
 - Restoring keys under a different username (RST-07).
-- Restoring a keys-only archive from menu 2 (README §12.3).
+- Restoring a keys-only archive from menu 2 (README §12.2).
 
 ## How it works
 
@@ -107,7 +107,7 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
 | Portable GPG export (`gpg --export-secret-keys`, public keys, ownertrust) | Needs a passphrase prompt per secret key and a `gpg` binary | SEC-08 |
 | Password stores, keyrings, cloud and developer credentials | Need opt-in prompts or a config file first | SEC-03, SEC-04, SEC-05 |
 | Restoring keys under a new home folder | Needs path rewriting with a preview | RST-07 |
-| Restoring keys-only archives from menu 2 | Separate restore path | README §12.3 |
+| Restoring keys-only archives from menu 2 | Separate restore path | README §12.2 |
 
 ## Known issues
 
@@ -130,6 +130,7 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
 - Unreadable file: warning, the rest is backed up.
 - The same file found twice under the same path (a standard folder and a typed path): stored once.
 - Relative typed path: made absolute.
+- Typed folder under `~/.config`, such as `~/.config/sops/age`: its files are encrypted here, and the dotfile backup leaves them out, so they aren't also stored in plain text ([`dotfiles.md`](dotfiles.md) D4).
 - `~/` in a typed path when `$HOME` can't be found: that path is skipped with a warning.
 
 ## Data format and compatibility
@@ -160,3 +161,4 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
 | Date | PR | Change |
 |---|---|---|
 | 2026-12-25 | #38 | Whole-folder backup of `~/.ssh` and `~/.gnupg`; whole typed folders; symlinked folders followed; keys stored under their absolute path; per-file failures; 64 MiB cap; this file added |
+| 2027-01-02 | #47 | Keys typed under `~/.config` are left out of the dotfiles, now that `~/.config` is backed up; the key prompt says credentials in `~/.config` need typing there; README section number updated (§12.2) |

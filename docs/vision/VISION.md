@@ -148,12 +148,12 @@ Tables without a Status column are entirely planned.
 | ID | Feature | Detail | Phase | Status |
 |---|---|---|---|---|
 | CFG-01 | Shell and tool dotfiles | `.bashrc`, `.zshrc`, `.profile`, `.inputrc`, `.gitconfig`, `.tmux.conf`, `.vimrc` and similar | 0 | ✅ fixed list |
-| CFG-02 | Full `~/.config` walk | Every app's settings, with built-in excludes for caches, logs, sockets and lock files | 0 | ⬜ listed but skipped today |
+| CFG-02 | Full `~/.config` walk | Every app's settings, with built-in excludes for caches, logs, sockets and lock files | 0 | ✅ also leaves out browser profiles, browser and Electron logins, and known credential files (with a warning); links and files over 16 MiB skipped |
 | CFG-03 | `~/.local/share` selection | App data that matters (applications, themes, fonts, keyrings) without caches and trash | 2 | ⬜ |
 | CFG-04 | App catalog | Known settings locations for apps that live outside XDG folders, such as `~/.mozilla` and `~/.vscode` | 2 | ⬜ |
 | CFG-05 | Flatpak app data | `~/.var/app/<id>` without cache folders | 2 | ⬜ |
 | CFG-06 | Browser profiles | Firefox family (Firefox, LibreWolf, Zen, Waterfox), Chromium family (Chrome, Chromium, Brave, Vivaldi, Edge) and Thunderbird; caches stripped; marked sensitive | 2 | ⬜ |
-| CFG-07 | Shell history | bash, zsh, fish and atuin; sensitive and off by default | 0 | 🟡 always on, plain text |
+| CFG-07 | Shell history | bash, zsh, fish and atuin; sensitive and off by default | 0 | 🟡 bash, zsh and fish, off unless the user says yes; plain text; no atuin |
 | CFG-08 | User excludes and includes | Add or drop paths in the config file or the TUI | 1 | ⬜ |
 | CFG-09 | Per-app selection | TUI list of detected apps with sizes; tick what to bring | 2 | ⬜ |
 
@@ -179,7 +179,7 @@ Every item here is always stored encrypted. SSH, GPG and custom key locations (S
 | SEC-02 | GPG | All of `~/.gnupg`: private keys, the public keyring (`pubring.kbx`, keyboxd's `public-keys.d` or old keyrings), trust, revocation certificates and settings, skipping sockets, lock files and `random_seed` | 0 | ✅ |
 | SEC-03 | Password store | `~/.password-store` for pass and gopass | 2 | ⬜ |
 | SEC-04 | Keyrings | GNOME Keyring and KWallet files | 2 | ⬜ |
-| SEC-05 | Cloud and developer credentials | `.aws`, `.kube`, gcloud, `.docker/config.json`, `.netrc`, `.npmrc`, `.pypirc`, git credential store, GitHub CLI | 2 | 🟡 `.npmrc` stored in plain text |
+| SEC-05 | Cloud and developer credentials | `.aws`, `.kube`, gcloud, `.docker/config.json`, `.netrc`, `.npmrc`, `.pypirc`, git credential store, GitHub CLI | 2 | 🟡 `.npmrc` only, off unless the user says yes, in plain text; known credential files in `~/.config` are left out with a warning, and backed up encrypted when added as extra key locations |
 | SEC-06 | Custom key locations | Extra paths the user adds | 0 | ✅ |
 | SEC-07 | Suggest regeneration | Point out keys that are better re-created on the new machine, such as machine-bound tokens | 3 | ⬜ |
 | SEC-08 | Portable GPG export | `gpg --export-secret-keys`, public keys and `--export-ownertrust` alongside the copied `~/.gnupg`, for restoring onto a GnuPG that can't read the copied layout | 2 | ⬜ |
@@ -191,7 +191,7 @@ Every item here is always stored encrypted. SSH, GPG and custom key locations (S
 | ETC-01 | Custom systemd units | Units the user wrote in `/etc/systemd/system`, ignoring package symlinks and `*.wants` duplicates | 0 | ✅ |
 | ETC-02 | Drop-in overrides | `*.service.d/*.conf` for any unit, including package-provided units | 1 | ⬜ |
 | ETC-03 | Enabled state | Enabled and masked units for system and user, read from `systemctl` | 1 | ⬜ |
-| ETC-04 | systemd user units | `~/.config/systemd/user` and the user services and timers that are enabled | 2 | ⬜ |
+| ETC-04 | systemd user units | `~/.config/systemd/user` and the user services and timers that are enabled | 2 | 🟡 unit files come back with `~/.config`; none are enabled |
 | ETC-05 | Cron | `crontab -l` for the user; entries the user added to `/etc/crontab` and `/etc/cron.d` | 0 | 🟡 package-provided `/etc/cron.d` files are captured too |
 | ETC-06 | Modified `/etc` files | Files the user changed, found through the package manager (`pacman -Qii` backup files, `debsums -ce`, `rpm -Va`) and stored as diffs against package defaults | 3 | ⬜ |
 | ETC-07 | Users and groups | Supplementary groups (docker, libvirt, wheel or sudo, dialout, video) and the default shell | 2 | ⬜ |
@@ -468,12 +468,12 @@ Each run writes a structured log to `~/.local/state/sysreplicate/`. Every failur
 
 ## 10. Where we stand and how we differ
 
-### 10.1 Today (December 2026)
+### 10.1 Today (January 2027)
 
 - A five-option terminal menu: full backup, restore, packages only, keys only, dotfiles only.
 - All of `~/.ssh` and `~/.gnupg`, encrypted with an Argon2id-derived key and AES-GCM.
 - Detection of 9 distro families from os-release, with the version and variant recorded in the backup.
-- Every family records the packages the user chose, by name, and they reinstall on the same family (NixOS installs still fail: wrong channel and attribute names). Custom systemd units and cron back up and restore too. The install script keeps going past failures and lists the packages that didn't install. Restore builds the install script for the distro it runs on; across families, the names that differ fail and are listed, since names aren't translated yet. `~/.config` and plain-text secrets are known problems, listed in Phase 0.
+- Every family records the packages the user chose, by name, and they reinstall on the same family (NixOS installs still fail: wrong channel and attribute names). Custom systemd units and cron back up and restore too. The install script keeps going past failures and lists the packages that didn't install. Restore builds the install script for the distro it runs on; across families, the names that differ fail and are listed, since names aren't translated yet. App settings in `~/.config` come across without caches, browser profiles or known credential files; shell history and `.npmrc` only if the user says yes. Dotfiles are still stored unencrypted.
 - Unit and integration tests, and CI that runs them along with build, vet, lint and govulncheck, were added in December 2026.
 
 ### 10.2 Other tools
@@ -496,9 +496,7 @@ Small, independent fixes. No design decisions needed.
 
 | Fix | Feature IDs | Where |
 |---|---|---|
-| Walk `~/.config` with a default exclude list | CFG-02 | `internal/core/backup/dotfile_scanner.go` |
 | Hide the passphrase while typing | ARC-05 | `internal/ui/backup_integration.go` |
-| Stop storing file contents inside the JSON; make shell history and `.npmrc` opt-in | CFG-07 | `internal/core/backup/unified_backup.go` |
 | Create `dist/` for keys-only backups; don't print an error when the user quits; fix the restore banner's date format | — | `internal/ui/`, `internal/core/backup/` |
 
 Already in place and kept as they are: ARC-01, CFG-01, SEC-06.
