@@ -34,23 +34,21 @@ func RunUnifiedBackup() {
 
 	scanner := bufio.NewScanner(os.Stdin)
 
-	fmt.Print("Enter encryption passphrase: ")
-	if !scanner.Scan() {
+	passphrase, ok := readPassphrase(scanner, "Enter encryption passphrase: ")
+	if !ok {
 		fmt.Println("Failed to read passphrase")
 		return
 	}
-	passphrase := strings.TrimSpace(scanner.Text())
 	if passphrase == "" {
 		fmt.Println("Passphrase cannot be empty")
 		return
 	}
 
-	fmt.Print("Confirm passphrase: ")
-	if !scanner.Scan() {
+	confirm, ok := readPassphrase(scanner, "Confirm passphrase: ")
+	if !ok {
 		fmt.Println("Failed to read confirmation")
 		return
 	}
-	confirm := strings.TrimSpace(scanner.Text())
 	if passphrase != confirm {
 		fmt.Println("Passphrases do not match")
 		return
@@ -153,12 +151,11 @@ func RunRestore() {
 		return
 	}
 
-	fmt.Print("Enter backup passphrase: ")
-	if !scanner.Scan() {
+	passphrase, ok := readPassphrase(scanner, "Enter backup passphrase: ")
+	if !ok {
 		fmt.Println("Failed to read passphrase")
 		return
 	}
-	passphrase := strings.TrimSpace(scanner.Text())
 	if passphrase == "" {
 		fmt.Println("Passphrase cannot be empty")
 		return
@@ -186,23 +183,22 @@ func RunKeysBackup() {
 
 	scanner := bufio.NewScanner(os.Stdin)
 
-	fmt.Print("Enter encryption passphrase: ")
-	if !scanner.Scan() {
+	passphrase, ok := readPassphrase(scanner, "Enter encryption passphrase: ")
+	if !ok {
 		fmt.Println("Failed to read passphrase")
 		return
 	}
-	passphrase := strings.TrimSpace(scanner.Text())
 	if passphrase == "" {
 		fmt.Println("Passphrase cannot be empty")
 		return
 	}
 
-	fmt.Print("Confirm passphrase: ")
-	if !scanner.Scan() {
+	confirm, ok := readPassphrase(scanner, "Confirm passphrase: ")
+	if !ok {
 		fmt.Println("Failed to read confirmation")
 		return
 	}
-	if passphrase != strings.TrimSpace(scanner.Text()) {
+	if passphrase != confirm {
 		fmt.Println("Passphrases do not match")
 		return
 	}

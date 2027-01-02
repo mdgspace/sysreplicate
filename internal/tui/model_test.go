@@ -104,9 +104,8 @@ func TestUpdateChoosing(t *testing.T) {
 		{"enter on the third item", []tea.Msg{keyJ, keyDown, keyEnter}, 3},
 		{"space chooses too", []tea.Msg{keyJ, keySpace}, 2},
 		{"enter on the last item", []tea.Msg{keyJ, keyJ, keyJ, keyJ, keyEnter}, 5},
-		// PublicOptions documents 6 as "the user quit".
-		{"q quits", []tea.Msg{keyJ, keyQ}, 6},
-		{"ctrl+c quits", []tea.Msg{keyCtrlC}, 6},
+		{"q quits", []tea.Msg{keyJ, keyQ}, Quit},
+		{"ctrl+c quits", []tea.Msg{keyCtrlC}, Quit},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -216,8 +215,8 @@ func TestProgramReadsKeys(t *testing.T) {
 		{"arrow keys and enter", "\x1b[B\x1b[B\r", 3},
 		{"j then down then enter", "j\x1b[B\r", 3},
 		{"down then k then enter", "\x1b[Bk\r", 1},
-		{"q quits", "\x1b[Bq", 6},
-		{"ctrl+c quits", "\x03", 6},
+		{"q quits", "\x1b[Bq", Quit},
+		{"ctrl+c quits", "\x03", Quit},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

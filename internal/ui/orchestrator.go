@@ -50,6 +50,9 @@ func showMenu() {
 		tui.PrintError([]string{"Menu error: " + err.Error()})
 		return
 	}
+	if choice == tui.Quit {
+		return
+	}
 
 	choiceMap := map[int]func(){
 		1: RunUnifiedBackup,

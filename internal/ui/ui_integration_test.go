@@ -101,12 +101,33 @@ func TestIntegrationRunRestore(t *testing.T) {
 	}
 }
 
+func TestIntegrationRunRestoreReadsHiddenPassphrase(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	home := testutil.FakeHome(t)
+	testutil.WorkDir(t)
+	useDistro(t, domain.Distro{ID: "arch", BaseDistro: "arch"})
+	archive := craftUnifiedBackup(t, home)
+	use := actAsTerminal(t)
+
+	// Path, confirmation and passphrase; only the passphrase is typed hidden.
+	stdout, _ := runWithIO(t, archive+"\ny\n"+testPassphrase+"\n", RunRestore)
+	if !strings.Contains(stdout, "System restore completed successfully!") {
+		t.Errorf("restore didn't finish:\n%s", stdout)
+	}
+	if use.hidden != 1 || use.shown != 1 {
+		t.Errorf("typing hidden %d and shown %d times, want once each", use.hidden, use.shown)
+	}
+	if got := testutil.ReadFile(t, filepath.Join(home, ".ssh", "id_ed25519")); got != privateKey {
+		t.Errorf("key restored as %q", got)
+	}
+}
+
 func TestIntegrationRunRestoreBannerDate(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip("known bug (AGENTS.md §5): The restore banner's date layout is 2006-01-09, so the day always shows as 09; remove this skip in the PR that fixes it")
-
 	home := testutil.FakeHome(t)
 	testutil.WorkDir(t)
 	useDistro(t, domain.Distro{ID: "arch", BaseDistro: "arch"})
@@ -163,10 +184,8 @@ func TestIntegrationRunKeysBackup(t *testing.T) {
 	}
 	home := testutil.FakeHome(t)
 	testutil.WorkDir(t)
+	// No dist/ yet, as on a first run.
 	testutil.WriteFile(t, filepath.Join(home, ".ssh", "id_ed25519"), privateKey, 0o600)
-	if err := os.Mkdir("dist", 0o700); err != nil {
-		t.Fatal(err)
-	}
 
 	// Passphrase and confirmation. RunKeysBackup's scanner buffers all of stdin,
 	// so GetCustomPaths, which reads stdin with a scanner of its own, sees end

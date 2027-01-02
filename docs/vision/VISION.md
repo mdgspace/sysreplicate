@@ -264,7 +264,7 @@ This is where SysReplicate should be better than anything else.
 | ARC-02 | Versioned format | Manifest with a schema version; newer releases read older archives | 1 | ⬜ |
 | ARC-03 | Manifest with hashes | SHA-256, size, mode, owner and original path for every file | 1 | 🟡 one hash over the JSON only |
 | ARC-04 | Whole-archive encryption | Argon2id-derived key, authenticated encryption, streaming; covers the manifest as well | 1 | 🟡 keys only |
-| ARC-05 | Hidden passphrase entry | No echo, a strength check, optional key file | 0 | ⬜ passphrase is echoed |
+| ARC-05 | Hidden passphrase entry | No echo, a strength check, optional key file | 0 | 🟡 hidden on a terminal; no strength check or key file |
 | ARC-06 | Section selection | Toggle sections and items; replaces today's "keys only" and "dotfiles only" backups | 1 | ⬜ |
 | ARC-07 | zstd compression | Fast, with a good ratio | 1 | ⬜ |
 | ARC-08 | Incremental backups | Content-addressed storage; later backups add only what changed | 4 | ⬜ |
@@ -492,12 +492,7 @@ Each run writes a structured log to `~/.local/state/sysreplicate/`. Every failur
 
 ### Phase 0: make what exists correct
 
-Small, independent fixes. No design decisions needed.
-
-| Fix | Feature IDs | Where |
-|---|---|---|
-| Hide the passphrase while typing | ARC-05 | `internal/ui/backup_integration.go` |
-| Create `dist/` for keys-only backups; don't print an error when the user quits; fix the restore banner's date format | — | `internal/ui/`, `internal/core/backup/` |
+Small, independent fixes. No design decisions needed. The fixes planned here have all landed. Four Phase 0 IDs are still 🟡, with the rest left for later: PKG-02 (AUR only), CFG-07 (no atuin), ETC-05 (package-provided cron files are still captured, which needs the package manager, as ETC-06 does) and ARC-05 (no strength check or key file). The check below is what remains.
 
 Already in place and kept as they are: ARC-01, CFG-01, SEC-06.
 

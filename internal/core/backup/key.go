@@ -60,6 +60,9 @@ func (bm *BackupManager) CreateBackup(customPaths []string, passphrase string) e
 	fmt.Println("Creating backup tarball...")
 	tarballPath := fmt.Sprintf("dist/key-backup-%s.tar.gz",
 		time.Now().Format("2006-01-02-15-04-05"))
+	if err := os.MkdirAll(filepath.Dir(tarballPath), 0750); err != nil {
+		return fmt.Errorf("failed to create directory: %w", err)
+	}
 	err = generator.CreateBackupTarball(backupData, tarballPath)
 	if err != nil {
 		return fmt.Errorf("failed to create tarball: %w", err)

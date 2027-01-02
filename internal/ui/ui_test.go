@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mdgspace/sysreplicate/internal/testutil"
+	"github.com/mdgspace/sysreplicate/internal/tui"
 )
 
 // runWithIO runs fn with stdin reading input, and returns what fn printed to
@@ -110,7 +111,7 @@ func TestShowMenuRunsChosenAction(t *testing.T) {
 }
 
 func TestShowMenuInvalidChoice(t *testing.T) {
-	for _, choice := range []int{0, 7} {
+	for _, choice := range []int{-1, 6, 7} {
 		chooseMenuItem(t, choice, nil)
 		stdout, stderr := runWithIO(t, "", showMenu)
 		if !strings.Contains(stderr, "Invalid choice. Please select 1-5.") {
@@ -131,9 +132,7 @@ func TestShowMenuError(t *testing.T) {
 }
 
 func TestShowMenuQuitIsSilent(t *testing.T) {
-	t.Skip(`known bug (AGENTS.md §5): Pressing q in the menu prints "Invalid choice. Please select 1-5."; remove this skip in the PR that fixes it`)
-
-	chooseMenuItem(t, 6, nil) // what the menu returns for q and ctrl+c
+	chooseMenuItem(t, tui.Quit, nil)
 	stdout, stderr := runWithIO(t, "", showMenu)
 	if stdout != "" || stderr != "" {
 		t.Errorf("quitting printed stdout %q, stderr %q, want nothing", stdout, stderr)
