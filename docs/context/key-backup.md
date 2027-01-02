@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Feature IDs | SEC-01, SEC-02, SEC-06 |
+| Feature IDs | SEC-01, SEC-02, SEC-06, ARC-05 (hidden entry only) |
 | Status | Shipped |
-| Code | `internal/core/backup/search.go`: `searchStandardLocations`, `discoverKeyFiles`, `collectKeyFiles`, `isRuntimeFile`; `key.go`: `encryptKeyFiles`, `processCustomPaths`, `GetCustomPaths`, `CreateBackup`; `unified_backup.go`: `backupKeys`; `encrypt.go`: `EncryptFile`; `restore.go`: `decryptKeys`, `writeKeys` |
+| Code | `internal/core/backup/search.go`: `searchStandardLocations`, `discoverKeyFiles`, `collectKeyFiles`, `isRuntimeFile`; `key.go`: `encryptKeyFiles`, `processCustomPaths`, `GetCustomPaths`, `CreateBackup`; `unified_backup.go`: `backupKeys`; `encrypt.go`: `EncryptFile`; `restore.go`: `decryptKeys`, `writeKeys`; `internal/ui/passphrase.go`: `readPassphrase`; `echo_linux.go`: `disableEcho`, `endBySignal` |
 | Introduced in | Before this file existed; whole-folder backup in #38 |
 | Last updated | 2027-01-02 |
 
@@ -85,6 +85,16 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
 - **Decision:** files over 64 MiB are skipped with a warning.
 - **Why:** a typed folder is taken whole, and every file is held in memory until the archive is written. Typing a broad folder such as `~/.config` would otherwise fill memory. 64 MiB is far above any key file and above a very large `pubring.kbx`. The prompt also says that typed folders are taken whole.
 
+### D8. Type the passphrase without echo
+
+- **Decision:** while menus 1, 2 and 4 read the passphrase, `disableEcho` turns the terminal's echo off through termios and turns it on again afterwards. The line itself is still read by the menu's stdin scanner, as before. When stdin isn't a terminal, such as with piped input, nothing changes. Surrounding spaces are trimmed as they always were, so older backups open with the same passphrase. Line editing, Ctrl+C and Ctrl+D keep working. If Ctrl+C, `Ctrl+\`, SIGTERM or SIGHUP arrives while typing is hidden, typing is shown again, then the program ends by that signal. Signals are caught before echo is turned off, so none can slip in between.
+- **Why:** anyone watching the screen could read the passphrase. Keeping the scanner means Ctrl+D still ends the prompt with "Failed to read passphrase". Showing typing again when the program is stopped keeps the user's shell from being left silent until they type `reset`. Ending by the signal, not with an exit status, lets a shell loop that runs the program stop on Ctrl+C.
+- **Alternatives considered:**
+  - `ReadPassword` from `golang.org/x/term` or `charmbracelet/x/term`: it ignores Ctrl+D on a terminal and keeps waiting, and it reads around the scanner.
+  - Raw mode with our own line editing: more code, and the kernel already edits lines.
+  - Refusing piped input: breaks scripted use and the tests.
+  - Stars for each character: more code for no extra safety.
+
 ## Trade-offs
 
 | We chose | We gave up | Why that's acceptable for now |
@@ -108,6 +118,7 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
 | Password stores, keyrings, cloud and developer credentials | Need opt-in prompts or a config file first | SEC-03, SEC-04, SEC-05 |
 | Restoring keys under a new home folder | Needs path rewriting with a preview | RST-07 |
 | Restoring keys-only archives from menu 2 | Separate restore path | README §12.2 |
+| A passphrase strength check and an optional key file | Need their own design | ARC-05 |
 
 ## Known issues
 
@@ -117,7 +128,6 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
   - **keyboxd onto GnuPG 2.2:** a home that uses keyboxd (`public-keys.d/`, the default for new GnuPG 2.4 homes) restored on GnuPG 2.2 (Debian 12, Ubuntu 22.04, openSUSE Leap). Public keys must be imported again there.
   - **`use-keyboxd` on the new machine:** a `pubring.kbx` home restored where GnuPG already wrote `use-keyboxd` to `common.conf`. Removing that line makes GnuPG read the restored `pubring.kbx`.
   - The README FAQ gives both workarounds.
-- Menu 4 (keys only) fails when `dist/` doesn't exist, and the passphrase is echoed while typing (AGENTS.md §5).
 
 ## Edge cases handled
 
@@ -132,6 +142,10 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
 - Relative typed path: made absolute.
 - Typed folder under `~/.config`, such as `~/.config/sops/age`: its files are encrypted here, and the dotfile backup leaves them out, so they aren't also stored in plain text ([`dotfiles.md`](dotfiles.md) D4).
 - `~/` in a typed path when `$HOME` can't be found: that path is skipped with a warning.
+- Keys-only backup with no `dist/` folder yet: the folder is created.
+- Ctrl+C, `Ctrl+\`, SIGTERM or SIGHUP at the hidden passphrase prompt: typing is shown again, then the program ends by that signal.
+- Ctrl+D at the passphrase prompt: "Failed to read passphrase", as before.
+- Passphrase piped in instead of typed: read as a line, as before.
 
 ## Data format and compatibility
 
@@ -142,6 +156,7 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
 
 - Each file is encrypted separately with AES-256-GCM, using a key derived from the passphrase with Argon2id (`encrypt.go`). No key file is written to the archive in plain text.
 - Restore writes keys with their recorded modes and creates missing folders with mode 0700.
+- The passphrase isn't shown while it's typed on a terminal (D8). There is no strength check yet (ARC-05).
 - If `gpg-agent` or `keyboxd` is already running during a restore, it should be restarted (`gpgconf --kill all`) so it reads the restored files. Menu 2 says so in its next steps.
 
 ## Testing
@@ -154,6 +169,8 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
   It also covers a symlinked key folder, and typed paths (including a relative one).
 - `internal/core/backup/key_test.go`: encryption keyed by path; only permission bits recorded; unique IDs; a typed pipe and an oversized file skipped; an unreadable file that doesn't stop the rest.
 - `internal/core/backup/backup_integration_test.go`: full and keys-only backups of a fake home, a wipe and restore with byte-identical keys and modes, and checks that runtime files stay out.
+- `internal/ui/passphrase_test.go`: the passphrase read from a pipe and, through a stand-in terminal, with typing hidden and shown again, including Ctrl+D; menus 1 and 4 hide both prompts. `ui_integration_test.go` does the same for menu 2.
+- `internal/ui/passphrase_linux_test.go`: `readPassphrase` in a child process on a real pseudo-terminal. Typing is hidden while it waits and shown again after Enter and after Ctrl+D. After Ctrl+C, SIGTERM and `Ctrl+\`, typing is shown again and the child ends by the signal (or, for `Ctrl+\`, by Go's stack dump).
 - By hand, only in a VM or container: run menu 1 with a real `~/.ssh` and `~/.gnupg`, wipe them, restore with menu 2, then `ssh-add -l`, `gpg -K` and `gpg -k`.
 
 ## Changelog
@@ -162,3 +179,4 @@ Backs up the user's SSH and GnuPG keys, plus any extra paths they type, encrypte
 |---|---|---|
 | 2026-12-25 | #38 | Whole-folder backup of `~/.ssh` and `~/.gnupg`; whole typed folders; symlinked folders followed; keys stored under their absolute path; per-file failures; 64 MiB cap; this file added |
 | 2027-01-02 | #47 | Keys typed under `~/.config` are left out of the dotfiles, now that `~/.config` is backed up; the key prompt says credentials in `~/.config` need typing there; README section number updated (§12.2) |
+| 2027-01-02 | #48 | The passphrase is typed without echo (D8); keys-only backups create `dist/`; removed the known issue about both |

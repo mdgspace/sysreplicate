@@ -15,7 +15,7 @@ Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Wind
 - Restore puts keys and config files back, then **writes a shell script** for packages and your services and cron jobs. It does not install packages for you.
 - Linux flavours are grouped into **9 families** (Debian-like, Arch-like, and so on) so Ubuntu and Mint both use `apt`.
 - Generated files go to `dist/` in the folder you run it from (gitignored in this repo). Restore overwrites files in your home folder after a single `y`.
-- **30** Go source files and **19** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
+- **31** Go source files and **20** test files. CI runs the unit and integration tests, builds, vets and lints every pull request, and runs govulncheck.
 
 ## Table of contents
 
@@ -47,7 +47,6 @@ The handful of things you usually rebuild by hand after a new install: SSH/GPG k
 | Clone of the whole disk | Only the pieces above |
 | All of your home folder | A few dotfiles and `~/.config`, without caches, browser profiles or known credential files |
 | Packages installed automatically | A script you run yourself |
-| Hidden password prompt | The passphrase is echoed as you type |
 | Windows / macOS | Linux only |
 
 ### 1.3 Who it is for
@@ -62,11 +61,11 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Constraint.** An archive full of SSH private keys cannot also contain the lock’s combination in plain text. An older version did that (a random key stored in JSON). Anyone with the tarball could open it.
 
-**How it works.** You type a passphrase. The program turns that into an encryption key using **Argon2id** — a slow, memory-hungry function so guessing passwords is expensive. Only a random salt and the cost settings are stored. Restore types the same passphrase and rebuilds the same key. When the backup holds keys, restore decrypts all of them before writing any file, so a wrong passphrase stops the restore with nothing changed. Code: `internal/core/backup/encrypt.go`.
+**How it works.** You type a passphrase; on a terminal it isn’t shown. The program turns that into an encryption key using **Argon2id** — a slow, memory-hungry function so guessing passwords is expensive. Only a random salt and the cost settings are stored. Restore types the same passphrase and rebuilds the same key. When the backup holds keys, restore decrypts all of them before writing any file, so a wrong passphrase stops the restore with nothing changed. Code: `internal/core/backup/encrypt.go`.
 
 **Analogy.** A hotel safe: the combination stays in your head. The safe only records which lock model it is.
 
-**Limits.** A weak passphrase is still weak. Typing is visible on screen. Keys in archives made before this change can’t be decrypted; their dotfiles and package script still restore.
+**Limits.** A weak passphrase is still weak, and nothing checks its strength yet. Keys in archives made before this change can’t be decrypted; their dotfiles and package script still restore.
 
 **Read next.** [Argon2 (Wikipedia)](https://en.wikipedia.org/wiki/Argon2) — why it is slow on purpose. [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html) if you want the spec.
 
@@ -212,11 +211,11 @@ AGENTS.md                    # architecture and rules for contributors and AI ag
 .github/                     # CI workflows + Dependabot
 ```
 
-30 Go source files and 19 test files. No Docker or LICENSE on `main`.
+31 Go source files and 20 test files. No Docker or LICENSE on `main`.
 
 ## 7. Interfaces
 
-The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arrows or `j`/`k`, Enter to pick, `q` to quit (it then prints a stray “Invalid choice” message).
+The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arrows or `j`/`k`, Enter to pick, `q` to quit.
 
 ### 7.1 Menu actions (5)
 
@@ -225,7 +224,7 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 | Create Complete System Backup (Recommended) | passphrase, confirmed; history and `.npmrc`? | One tarball: keys + configs + packages + homemade services |
 | Restore System from Backup | file exists; `y`; passphrase | Writes keys/configs home; writes the install script and the service and cron files it copies |
 | Generate package replication files only | none | JSON + `setup.sh` |
-| Backup SSH/GPG keys only | passphrase, confirmed | Key tarball (no TUI restore yet; fails if `dist/` doesn’t exist yet) |
+| Backup SSH/GPG keys only | passphrase, confirmed | Key tarball (no TUI restore yet) |
 | Backup dotfiles only | history and `.npmrc`? | Config tarball, unencrypted (no TUI restore yet) |
 
 ## 8. Data model
@@ -284,7 +283,7 @@ Start here if you want the ideas, not the file tree.
 | Config files named `.foo` | [Hidden files (Wikipedia)](https://en.wikipedia.org/wiki/Hidden_file_and_hidden_directory) | What “dotfile” means on Unix |
 | Terminal menu | [Bubble Tea](https://github.com/charmbracelet/bubbletea) | The UI library this repo uses |
 
-This repo imports Bubble Tea, Lip Gloss, and `golang.org/x/crypto` (Argon2). It reads systemd’s `os-release` and unit directories; it does not vendor systemd.
+This repo imports Bubble Tea, Lip Gloss, `golang.org/x/crypto` (Argon2) and `golang.org/x/sys` (to hide the passphrase while you type it). It reads systemd’s `os-release` and unit directories; it does not vendor systemd.
 
 ## 11. Roadmap and changelog
 
@@ -303,6 +302,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #47 | `~/.config` is backed up without caches, browser profiles or known credential files; dotfiles are stored once, binary ones included; shell history and `.npmrc` only if you say yes; restore replaces files instead of writing into them |
 | PR #46 | Restore writes the install script for the distro it runs on and warns when the families differ; backups record the distro’s version; snapd installs on plain Arch |
 | PR #45 | Every family records only the packages you chose, by name; a list that can’t be read is a warning instead of error text saved as package names |
 | PR #44 | The install script finishes on plain Arch: it installs each source in one batch, sets up yay from the AUR when needed, skips Flatpak and Snap when the old system had neither, and lists the packages that failed |
@@ -331,13 +331,13 @@ What can still be built **in this repository**.
 
 **Done when.** After the script runs, `systemctl is-enabled` gives the same answers as on the old machine for the services you use.
 
-### 12.2 Hide the passphrase; restore the smaller archives
+### 12.2 Restore the smaller archives
 
-**Why now.** Passphrases echo (`internal/ui/backup_integration.go`). Menu 2 only understands a full backup, not key-only or dotfile-only tarballs.
+**Why now.** Menu 2 only understands a full backup, not key-only or dotfile-only tarballs (`internal/core/backup/restore.go`).
 
-**What would land.** A hidden password prompt; restore branches for those smaller archives.
+**What would land.** Restore branches for those smaller archives.
 
-**Done when.** Typing a passphrase does not show on screen, and menu 2 accepts `key-backup-*.tar.gz`.
+**Done when.** Menu 2 accepts `key-backup-*.tar.gz` and `dotfile-backup.tar.gz`.
 
 ## 13. FAQ
 
