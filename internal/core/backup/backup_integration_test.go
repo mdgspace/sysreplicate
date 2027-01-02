@@ -898,8 +898,6 @@ func TestIntegrationKeysOnlyBackupWithoutDist(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip("known bug (AGENTS.md §5): Menu 4 (keys only) fails when dist/ doesn't exist; remove this skip in the PR that fixes it")
-
 	setupKeysHost(t, false)
 	if err := NewBackupManager().CreateBackup(customKeyPaths, passphrase); err != nil {
 		t.Fatalf("CreateBackup without dist/: %v", err)

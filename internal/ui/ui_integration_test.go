@@ -186,10 +186,8 @@ func TestIntegrationRunKeysBackup(t *testing.T) {
 	}
 	home := testutil.FakeHome(t)
 	testutil.WorkDir(t)
+	// No dist/ yet, as on a first run.
 	testutil.WriteFile(t, filepath.Join(home, ".ssh", "id_ed25519"), privateKey, 0o600)
-	if err := os.Mkdir("dist", 0o700); err != nil {
-		t.Fatal(err)
-	}
 
 	// Passphrase and confirmation. RunKeysBackup's scanner buffers all of stdin,
 	// so GetCustomPaths, which reads stdin with a scanner of its own, sees end
