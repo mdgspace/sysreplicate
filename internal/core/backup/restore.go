@@ -44,7 +44,7 @@ func (rm *RestoreManager) RestoreFromBackup(tarballPath string, passphrase strin
 		return fmt.Errorf("failed to extract backup data: %w", err)
 	}
 
-	fmt.Printf("Backup created on: %s\n", rm.backupData.Timestamp.Format("2006-01-09 15:04:05"))
+	fmt.Printf("Backup created on: %s\n", rm.backupData.Timestamp.Format("2006-01-02 15:04:05"))
 	source := rm.backupData.Distro
 	fmt.Printf("Original system: %s@%s, %s\n",
 		rm.backupData.SystemInfo.Username,

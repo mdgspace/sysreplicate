@@ -128,8 +128,6 @@ func TestIntegrationRunRestoreBannerDate(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	t.Skip("known bug (AGENTS.md §5): The restore banner's date layout is 2006-01-09, so the day always shows as 09; remove this skip in the PR that fixes it")
-
 	home := testutil.FakeHome(t)
 	testutil.WorkDir(t)
 	useDistro(t, domain.Distro{ID: "arch", BaseDistro: "arch"})
