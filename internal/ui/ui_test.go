@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bufio"
 	"errors"
 	"os"
 	"path/filepath"
@@ -136,5 +137,68 @@ func TestShowMenuQuitIsSilent(t *testing.T) {
 	stdout, stderr := runWithIO(t, "", showMenu)
 	if stdout != "" || stderr != "" {
 		t.Errorf("quitting printed stdout %q, stderr %q, want nothing", stdout, stderr)
+	}
+}
+
+func TestAskSensitiveDotfiles(t *testing.T) {
+	tests := []struct {
+		input string
+		want  bool
+	}{
+		{"y\n", true},
+		{"yes\n", true},
+		{" Y \n", true},
+		{"YES\n", true},
+		{"\n", false},
+		{"n\n", false},
+		{"yep\n", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		var got bool
+		stdout, _ := runWithIO(t, tt.input, func() {
+			got = askSensitiveDotfiles(bufio.NewScanner(os.Stdin))
+		})
+		if got != tt.want {
+			t.Errorf("answer %q gave %v, want %v", tt.input, got, tt.want)
+		}
+		if !strings.Contains(stdout, "Back them up too? (y/N): ") {
+			t.Errorf("answer %q: the question wasn't asked:\n%s", tt.input, stdout)
+		}
+	}
+}
+
+func TestRunUnifiedBackupPassesTheAnswer(t *testing.T) {
+	saved, savedImmutable := createUnifiedBackup, isImmutableDistro
+	t.Cleanup(func() { createUnifiedBackup, isImmutableDistro = saved, savedImmutable })
+	isImmutableDistro = func() bool { return false }
+
+	// Passphrase, confirmation, then the history and .npmrc answer. The
+	// scanner buffers all of stdin, so GetCustomPaths sees end of input.
+	tests := map[string]bool{
+		"pass\npass\ny\n": true,
+		"pass\npass\nn\n": false,
+		"pass\npass\n\n":  false,
+		"pass\npass\n":    false,
+	}
+	for input, want := range tests {
+		var got *bool
+		var gotPassphrase string
+		var gotPaths []string
+		createUnifiedBackup = func(customPaths []string, passphrase string, includeSensitive bool) error {
+			got, gotPassphrase, gotPaths = &includeSensitive, passphrase, customPaths
+			return nil
+		}
+		stdout, _ := runWithIO(t, input, RunUnifiedBackup)
+		if got == nil {
+			t.Errorf("input %q: the backup didn't run:\n%s", input, stdout)
+			continue
+		}
+		if *got != want || gotPassphrase != "pass" || len(gotPaths) != 0 {
+			t.Errorf("input %q: backup got (%q, %q, %v), want (none, \"pass\", %v)", input, gotPaths, gotPassphrase, *got, want)
+		}
+		if listed := strings.Contains(stdout, "- Shell history and ~/.npmrc (not encrypted)"); listed != want {
+			t.Errorf("input %q: summary lists history and .npmrc: %v, want %v", input, listed, want)
+		}
 	}
 }

@@ -186,6 +186,7 @@ func GetCustomPaths() []string {
 	fmt.Println("Examples: ~/mykeys/, /opt/certificates/, ~/.config/app/keys")
 	fmt.Println("~/.ssh and ~/.gnupg are always backed up. A folder you type is backed up with everything in it,")
 	fmt.Println("so type key folders, not your whole home or ~/.config.")
+	fmt.Println("Credentials in ~/.config, such as ~/.config/gcloud or ~/.config/sops/age, are only backed up if you add them here.")
 
 	for {
 		fmt.Print("Path: ")

@@ -1,6 +1,6 @@
 # SysReplicate — Linux setup snapshot for distro hoppers
 
-A small Go program for people who reinstall or switch Linux distributions and want their keys, a few config files, package lists, and homemade services in one archive.
+A small Go program for people who reinstall or switch Linux distributions and want their keys, config files and app settings, package lists, and homemade services in one archive.
 
 > **SysReplicate is a Linux-only setup snapshot.** It is not a disk clone, not Timeshift, and not a full home-folder backup. You pick an action from a terminal menu (entry point `cmd/sysreplicate/main.go`). There is no website, no flags, and no config file.
 
@@ -38,14 +38,14 @@ Build with Go 1.26.0 or newer (the `go.mod` minimum). Linux only: on macOS, Wind
 
 ### 1.1 What it is
 
-The handful of things you usually rebuild by hand after a new install: SSH/GPG keys, a short list of shell/git files, “what packages did I have?”, and services you wrote yourself. Run it on the old machine, copy a `.tar.gz`, run it on the new one, then run the generated install script.
+The handful of things you usually rebuild by hand after a new install: SSH/GPG keys, your shell and git files and app settings, “what packages did I have?”, and services you wrote yourself. Run it on the old machine, copy a `.tar.gz`, run it on the new one, then run the generated install script.
 
 ### 1.2 What it is not
 
 | You might expect | What you get |
 |------------------|--------------|
 | Clone of the whole disk | Only the pieces above |
-| All of `~/.config` | A fixed file list; `~/.config` is **not** walked |
+| All of your home folder | A few dotfiles and `~/.config`, without caches, browser profiles or known credential files |
 | Packages installed automatically | A script you run yourself |
 | Hidden password prompt | The passphrase is echoed as you type |
 | Windows / macOS | Linux only |
@@ -78,7 +78,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Analogy.** A locked cash envelope plus a barcode on the packing list. The barcode catches a smudge in transit. It does not stop someone who reprints both the list and the barcode.
 
-**Limits.** SHA-256 here is a checksum, not a keyed stamp. Dotfile-only archives have no fingerprint. If the hash file is missing, the check is skipped. Dotfiles, including `~/.npmrc` tokens and shell history, are stored unencrypted, twice: inside the JSON and under `dotfiles/`.
+**Limits.** SHA-256 here is a checksum, not a keyed stamp. Dotfile-only archives have no fingerprint. If the hash file is missing, the check is skipped. Dotfiles and `~/.config` are stored unencrypted under `dotfiles/`. Shell history and `~/.npmrc` tokens go in only if you say yes.
 
 **Read next.** [Galois/Counter Mode (Wikipedia)](https://en.wikipedia.org/wiki/Galois/Counter_Mode) — encrypt and authenticate together. [SHA-2 (Wikipedia)](https://en.wikipedia.org/wiki/SHA-2) — what a fingerprint is.
 
@@ -114,7 +114,7 @@ These are the design bets, not the menu labels. Details of files and formats are
 
 **Analogy.** Photocopy the notes in the margins, not the rented textbook.
 
-**Limits.** Drop-in overrides (`*.service.d/`), package services you enabled or masked, and systemd user units aren’t carried over yet. A unit comes back without the program it starts, such as a script in `/usr/local/bin`. Templates (`foo@.service`) are copied but not enabled. Details: [`docs/context/automation.md`](docs/context/automation.md).
+**Limits.** Drop-in overrides (`*.service.d/`) and package services you enabled or masked aren’t carried over yet. systemd user units come back as files with `~/.config`, but aren’t enabled. A unit comes back without the program it starts, such as a script in `/usr/local/bin`. Templates (`foo@.service`) are copied but not enabled. Details: [`docs/context/automation.md`](docs/context/automation.md).
 
 **Read next.** [systemd (Wikipedia)](https://en.wikipedia.org/wiki/Systemd) — units and where they live. [systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/249/systemd.unit.html) — admin path vs package path.
 
@@ -156,7 +156,7 @@ go run ./cmd/sysreplicate
 
 Or `go build -o dist/sysreplicate ./cmd/sysreplicate` then `./dist/sysreplicate`. There is no root `main.go`.
 
-**Backup:** menu 1 → passphrase twice → Enter through extra key paths → copy `dist/unified-backup-*.tar.gz`.
+**Backup:** menu 1 → passphrase twice → `y` or Enter for shell history and `~/.npmrc` → Enter through extra key paths → copy `dist/unified-backup-*.tar.gz`.
 
 **Restore:** menu 2 → path to the tarball → `y` → passphrase. Then:
 
@@ -183,7 +183,7 @@ No settings by environment variable; the code only reads `$HOME` and `$USER` (or
 | Package script | `dist/setup.sh` (menu 3) or `dist/restored_packages_install.sh` (menu 2) |
 | Files the menu 2 script copies | `dist/automation/` (replaced on every restore) |
 
-**Dotfiles scanned:** `~/.bashrc`, `~/.zshrc`, `~/.vimrc`, `~/.config`, `~/.bash_history`, `~/.zsh_history`, `~/.gitconfig`, `~/.profile`, `~/.npmrc`. Directories are not walked; binary files are left out of the full backup (the dotfiles-only tarball still includes them).
+**Dotfiles backed up:** `~/.bashrc`, `~/.zshrc`, `~/.vimrc`, `~/.gitconfig`, `~/.profile`, and every file in `~/.config`, binary ones included. Left out of `~/.config` quietly: caches, logs, `node_modules`, empty lock files, editor and browser history, the logins and site data browsers and Electron apps keep, and browser profiles. Left out with a warning: links, files over 16 MiB, and known credential files (gcloud, the GitHub CLI’s and Copilot’s tokens, git’s credential store, SOPS age keys, rclone and others, and files named `*.key` or `*key.pem`). Type a credential folder at the extra key locations prompt to back it up encrypted instead. Shell history (`~/.bash_history`, `~/.zsh_history`, `~/.zhistory`, `~/.histfile`, fish’s) and `~/.npmrc` are added only if you answer `y`. None of it is encrypted, so tokens an app keeps among its settings are in plain text. Restore replaces each file rather than writing into it, so open apps don’t crash. Details: [`docs/context/dotfiles.md`](docs/context/dotfiles.md).
 
 **Keys backed up:** every file under `~/.ssh/` and `~/.gnupg/`, subfolders included: keys with any name, `config` and `config.d/`, `known_hosts`, GnuPG’s private keys, public keyring (`pubring.kbx` or `public-keys.d/`), trust database and revocation certificates. Extra paths you type are taken whole: a file as is, a folder with everything in it. Symlinks are followed, and a linked file is saved as a copy. Sockets, pipes, lock files (`*.lock`), GnuPG’s `random_seed` and files over 64 MiB are skipped. All of it is encrypted with your passphrase. Details: [`docs/context/key-backup.md`](docs/context/key-backup.md).
 
@@ -222,11 +222,11 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 
 | Name | Gate | What it does |
 |------|------|----------------|
-| Create Complete System Backup (Recommended) | passphrase, confirmed | One tarball: keys + configs + packages + homemade services |
+| Create Complete System Backup (Recommended) | passphrase, confirmed; history and `.npmrc`? | One tarball: keys + configs + packages + homemade services |
 | Restore System from Backup | file exists; `y`; passphrase | Writes keys/configs home; writes the install script and the service and cron files it copies |
 | Generate package replication files only | none | JSON + `setup.sh` |
 | Backup SSH/GPG keys only | passphrase, confirmed | Key tarball (no TUI restore yet; fails if `dist/` doesn’t exist yet) |
-| Backup dotfiles only | none | Config tarball, unencrypted (no TUI restore yet) |
+| Backup dotfiles only | history and `.npmrc`? | Config tarball, unencrypted (no TUI restore yet) |
 
 ## 8. Data model
 
@@ -235,8 +235,8 @@ The menu is a [Bubble Tea](https://github.com/charmbracelet/bubbletea) list: arr
 | Inside the archive | What it is |
 |--------------------|------------|
 | `integrity.hash` | SHA-256 fingerprint of the JSON |
-| `unified_backup.json` | Metadata, encrypted keys, dotfile contents (plain text), package lists, automation data |
-| `dotfiles/…` | The scanned config files |
+| `unified_backup.json` | Metadata, encrypted keys, the list of dotfiles (not their contents), package lists, automation data |
+| `dotfiles/…` | Your config files and `~/.config`, plain text |
 | `automation/…` | Homemade service/cron file bodies |
 
 ### 8.2 Distro families (20 names → 9 families)
@@ -303,6 +303,7 @@ What to build next is [§12](#12-future-advancements). The long-term plan, with 
 
 | Merge | What landed |
 |-------|-------------|
+| PR #46 | Restore writes the install script for the distro it runs on and warns when the families differ; backups record the distro’s version; snapd installs on plain Arch |
 | PR #45 | Every family records only the packages you chose, by name; a list that can’t be read is a warning instead of error text saved as package names |
 | PR #44 | The install script finishes on plain Arch: it installs each source in one batch, sets up yay from the AUR when needed, skips Flatpak and Snap when the old system had neither, and lists the packages that failed |
 | PR #39 | Services and cron jobs back up and restore: each enabled unit once, files unpacked beside the script, only enabled units enabled |
@@ -330,15 +331,7 @@ What can still be built **in this repository**.
 
 **Done when.** After the script runs, `systemctl is-enabled` gives the same answers as on the old machine for the services you use.
 
-### 12.2 Back up `~/.config`
-
-**Why now.** `~/.config` is listed with the dotfiles, but folders are not walked, so app settings are left out (`internal/core/backup/dotfile_scanner.go`).
-
-**What would land.** A bounded walk of `~/.config` with a default exclude list for caches and browser profiles.
-
-**Done when.** Settings under `~/.config` come back after a restore.
-
-### 12.3 Hide the passphrase; restore the smaller archives
+### 12.2 Hide the passphrase; restore the smaller archives
 
 **Why now.** Passphrases echo (`internal/ui/backup_integration.go`). Menu 2 only understands a full backup, not key-only or dotfile-only tarballs.
 
@@ -362,7 +355,7 @@ What can still be built **in this repository**.
 
 **A “Warning: listing …” line during backup?** That package list couldn’t be read: its tool is missing or failed, and the line says why. That list isn’t in the archive; everything else is.
 
-**Empty `~/.config` after restore?** It was never packed as a tree.
+**Something from `~/.config` missing after restore?** Caches, browser profiles, known credential files, links and files over 16 MiB are left out; the backup warns about each credential file, link and big file. Credentials come back if you typed their folder at the extra key locations prompt. If an app was open during the restore, it may have saved its old settings over the restored ones: log out and back in soon after restoring.
 
 **Services or cron jobs missing after restore?** Run `./dist/restored_packages_install.sh` as yourself, not with `sudo`, and keep `dist/automation/` next to it. Cron jobs also need a cron service running: on Arch, `sudo systemctl enable --now cronie`.
 

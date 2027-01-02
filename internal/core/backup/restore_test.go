@@ -28,8 +28,10 @@ func TestExtractBackupData(t *testing.T) {
 		t.Fatal(err)
 	}
 	valid := string(payload)
-	// Before #46, system_info had distro fields that were always empty.
-	const older = `{"system_info": {"hostname": "old-laptop", "username": "alice", "os": "linux", "distro": "", "base_distro": ""}, "distro": "manjaro", "base_distro": "arch"}`
+	// Before #46, system_info had distro fields that were always empty. Before
+	// #47, dotfile entries held the file's contents and a binary flag.
+	const older = `{"system_info": {"hostname": "old-laptop", "username": "alice", "os": "linux", "distro": "", "base_distro": ""}, "distro": "manjaro", "base_distro": "arch",
+		"dotfiles": [{"path": "/home/alice/.bashrc", "real_path": ".bashrc", "is_dir": false, "is_binary": false, "mode": 420, "content": "export EDITOR=vim\n"}]}`
 
 	tests := []struct {
 		name    string
@@ -348,6 +350,75 @@ func TestRestoreDotfiles(t *testing.T) {
 		filepath.Join(home, "unified_backup.json"),
 		filepath.Join(home, "automation", "cron", "root"),
 	)
+}
+
+func TestRestoreDotfilesReplacesFiles(t *testing.T) {
+	home := testutil.FakeHome(t)
+	// A second name for the old file, like a program that has it open or mapped.
+	testutil.WriteFile(t, filepath.Join(home, ".bashrc"), "old bashrc", 0o644)
+	opened := filepath.Join(t.TempDir(), "opened")
+	if err := os.Link(filepath.Join(home, ".bashrc"), opened); err != nil {
+		t.Fatal(err)
+	}
+	// A link into a dotfiles repository stays a link.
+	repoFile := filepath.Join(home, "dotfiles", "vimrc")
+	testutil.WriteFile(t, repoFile, "old vimrc", 0o600)
+	if err := os.Symlink(repoFile, filepath.Join(home, ".vimrc")); err != nil {
+		t.Fatal(err)
+	}
+	// A folder where the backup has a file can't be replaced.
+	if err := os.MkdirAll(filepath.Join(home, ".profile", "inside"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A name near the 255-byte limit.
+	longName := ".config/app/" + strings.Repeat("n", 250)
+	tarball := filepath.Join(t.TempDir(), "backup.tar.gz")
+	testutil.WriteTarGz(t, tarball, []testutil.TarEntry{
+		{Name: "dotfiles/.bashrc", Mode: 0o600, Body: "new bashrc"},
+		{Name: "dotfiles/.vimrc", Mode: 0o644, Body: "new vimrc"},
+		{Name: "dotfiles/.profile", Mode: 0o644, Body: "new profile"},
+		{Name: "dotfiles/" + longName, Mode: 0o600, Body: "long"},
+	})
+
+	rm := &RestoreManager{}
+	restored, err := rm.restoreDotfiles(tarball)
+	if err != nil {
+		t.Fatalf("restoreDotfiles: %v", err)
+	}
+	if restored != 3 || rm.warnings != 1 {
+		t.Errorf("restoreDotfiles restored %d with %d warnings, want 3 and 1", restored, rm.warnings)
+	}
+	if got := testutil.ReadFile(t, filepath.Join(home, longName)); got != "long" {
+		t.Errorf("file with a long name = %q", got)
+	}
+	if got := testutil.ReadFile(t, filepath.Join(home, ".bashrc")); got != "new bashrc" {
+		t.Errorf(".bashrc = %q, want the restored one", got)
+	}
+	if got := testutil.ReadFile(t, opened); got != "old bashrc" {
+		t.Errorf("the old .bashrc changed to %q; it should have been replaced, not written into", got)
+	}
+	if target, err := os.Readlink(filepath.Join(home, ".vimrc")); err != nil || target != repoFile {
+		t.Errorf(".vimrc links to (%q, %v), want %q", target, err, repoFile)
+	}
+	info, err := os.Stat(repoFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testutil.ReadFile(t, repoFile); got != "new vimrc" || info.Mode() != 0o644 {
+		t.Errorf("the linked vimrc = %q mode %v, want the restored one with mode 0644", got, info.Mode())
+	}
+	// No temporary files are left behind, even for the file that failed.
+	for _, dir := range []string{home, filepath.Join(home, "dotfiles")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.Contains(entry.Name(), ".sysreplicate-") {
+				t.Errorf("temporary file %s left in %s", entry.Name(), dir)
+			}
+		}
+	}
 }
 
 func TestRestoreDotfilesRejectsPathsOutsideHome(t *testing.T) {

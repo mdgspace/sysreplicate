@@ -6,7 +6,7 @@
 | Status | Partial |
 | Code | `internal/core/automation/scanner.go`: `detectSystemDUnits`, `enabledUnits`, `isSnapUnit`, `detectCronjobs`, `readUserCrontab`; `automation.go`: `DetectAutomation`, `isCustomSystemDUnit`, `linkTarget`, `readFileContent`; `backup.go`: `BackupAutomation`, `ValidateAutomationData`; `restore.go`: `GenerateRestorationCommands`, `WriteRestoreFiles`, `unitFile`, `cronFile`, `restoreMode`; `internal/core/generator/scripts.go`: `GenerateInstallScript`; `internal/core/backup/unified_backup.go`: `backupAutomation` |
 | Introduced in | Before this file existed; reworked in #39 |
-| Last updated | 2026-12-26 |
+| Last updated | 2027-01-02 |
 
 ## Summary
 
@@ -23,7 +23,7 @@ The full backup (menu 1) saves the systemd units the user wrote, which of them w
 **Out of scope**
 - Drop-in overrides such as `ollama.service.d/override.conf`, for any unit (ETC-02).
 - Enabled and masked state of package-provided units, restoring masks, and enabled template instances (ETC-03).
-- systemd user units in `~/.config/systemd/user` (ETC-04).
+- Enabling systemd user units (ETC-04). Their files in `~/.config/systemd/user` come back with the dotfiles, without their `*.wants` links ([`dotfiles.md`](dotfiles.md)).
 - Telling package-provided cron files apart from ones the user added (needs the package manager, like ETC-06).
 - Keeping a new system's file when it differs from the backed-up one (RST-05).
 - The programs units and cron jobs run, such as scripts in `/usr/local/bin`.
@@ -186,5 +186,6 @@ Archive entries (new tar layout):
 
 | Date | PR | Change |
 |---|---|---|
+| 2027-01-02 | #47 | User unit files now come back with `~/.config`, but still aren't enabled (see [`dotfiles.md`](dotfiles.md)) |
 | 2026-12-27 | #44 | `shellQuote` moved to `util.ShellQuote`, shared with the package sections; the script no longer uses `set -e` (see [`install-script.md`](install-script.md)) |
 | 2026-12-26 | #39 | Context file written. Top-level unit scan with enabled state; masked units, aliases, NixOS and snap units skipped; restore unpacks files beside the script and enables only enabled units by full name; `crontab -l`; guarded, quoted script lines with recorded modes; unknown family still restores automation |

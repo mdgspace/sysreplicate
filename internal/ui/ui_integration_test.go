@@ -81,7 +81,11 @@ func TestIntegrationRunRestore(t *testing.T) {
 	// Answers to: tarball path, overwrite confirmation, passphrase.
 	stdout, _ := runWithIO(t, archive+"\ny\n"+testPassphrase+"\n", RunRestore)
 
-	for _, want := range []string{"This system: endeavouros (arch family)", "System restore completed successfully!"} {
+	for _, want := range []string{
+		"This system: endeavouros (arch family)",
+		"System restore completed successfully!",
+		"2. Log out and back in soon, so running apps load the restored settings",
+	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("output has no %q:\n%s", want, stdout)
 		}
@@ -169,8 +173,10 @@ func TestIntegrationRunKeysBackup(t *testing.T) {
 	// of input and adds no extra key folders.
 	stdout, _ := runWithIO(t, testPassphrase+"\n"+testPassphrase+"\n", RunKeysBackup)
 
-	if !strings.Contains(stdout, "Key backup completed successfully!") {
-		t.Errorf("keys backup didn't finish:\n%s", stdout)
+	for _, want := range []string{"Credentials in ~/.config, such as ~/.config/gcloud", "Key backup completed successfully!"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output has no %q:\n%s", want, stdout)
+		}
 	}
 	matches, err := filepath.Glob("dist/key-backup-*.tar.gz")
 	if err != nil || len(matches) != 1 {
@@ -201,19 +207,26 @@ func TestIntegrationMenuDotfileBackup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
-	home := testutil.FakeHome(t)
-	testutil.WorkDir(t)
-	testutil.WriteFile(t, filepath.Join(home, ".bashrc"), bashrc, 0o644)
-	chooseMenuItem(t, 5, nil)
+	// The answer to the shell history and .npmrc question.
+	for input, wantHistory := range map[string]bool{"": false, "n\n": false, "y\n": true} {
+		home := testutil.FakeHome(t)
+		testutil.WorkDir(t)
+		testutil.WriteFile(t, filepath.Join(home, ".bashrc"), bashrc, 0o644)
+		testutil.WriteFile(t, filepath.Join(home, ".bash_history"), "ls\n", 0o600)
+		chooseMenuItem(t, 5, nil)
 
-	stdout, _ := runWithIO(t, "", showMenu)
+		stdout, _ := runWithIO(t, input, showMenu)
 
-	if !strings.Contains(stdout, "Backup complete!") {
-		t.Errorf("dotfiles backup didn't finish:\n%s", stdout)
-	}
-	entries := testutil.TarEntryMap(t, domain.DotfileOutputPath)
-	if entries[".bashrc"].Body != bashrc {
-		t.Errorf("archive .bashrc = %q, want %q", entries[".bashrc"].Body, bashrc)
+		if !strings.Contains(stdout, "Backup complete!") {
+			t.Errorf("answer %q: dotfiles backup didn't finish:\n%s", input, stdout)
+		}
+		entries := testutil.TarEntryMap(t, domain.DotfileOutputPath)
+		if entries[".bashrc"].Body != bashrc {
+			t.Errorf("answer %q: archive .bashrc = %q, want %q", input, entries[".bashrc"].Body, bashrc)
+		}
+		if _, gotHistory := entries[".bash_history"]; gotHistory != wantHistory {
+			t.Errorf("answer %q: .bash_history in the archive is %v, want %v", input, gotHistory, wantHistory)
+		}
 	}
 }
 

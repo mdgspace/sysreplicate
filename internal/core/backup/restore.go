@@ -291,20 +291,9 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) (int, error) {
 			continue
 		}
 
-		targetFile, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-		if err != nil {
-			rm.warnf("Failed to create file %s: %v", targetPath, err)
+		if err := replaceFile(targetPath, tarReader, header.FileInfo().Mode().Perm()); err != nil {
+			rm.warnf("Failed to write dotfile %s: %v", targetPath, err)
 			continue
-		}
-		_, copyErr := io.CopyN(targetFile, tarReader, header.Size)
-		closeErr := targetFile.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
-			rm.warnf("Failed to copy dotfile content to %s: %v", targetPath, err)
-			continue
-		}
-
-		if err := os.Chmod(targetPath, header.FileInfo().Mode().Perm()); err != nil {
-			rm.warnf("Failed to set permissions for %s: %v", targetPath, err)
 		}
 		restored++
 	}
@@ -315,6 +304,29 @@ func (rm *RestoreManager) restoreDotfiles(tarballPath string) (int, error) {
 		fmt.Println("No dotfiles were restored")
 	}
 	return restored, nil
+}
+
+// replaceFile writes r to a new file and renames it over path, so a program
+// that has the old file open or mapped, such as dconf, never reads a half
+// written one. If path is a link, the file it points to is replaced.
+func replaceFile(path string, r io.Reader, mode os.FileMode) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
+	// A short name, so a file whose own name is near the length limit still fits.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".sysreplicate-*")
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(tmp, r)
+	err = errors.Join(copyErr, tmp.Chmod(mode), tmp.Close())
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // warnAboutTarget warns about packages that won't install on target as recorded.

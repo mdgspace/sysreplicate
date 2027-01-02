@@ -112,9 +112,6 @@ func CreateDotfilesBackupTarball(meta *domain.BackupMetadata, tarballPath string
 		}
 
 		for _, f := range meta.Files {
-			if f.IsDir {
-				continue
-			}
 			// Unreadable files are skipped.
 			_ = AddFileToTar(tarWriter, f.Path, f.RealPath)
 		}
